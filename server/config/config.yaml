@@ -1,0 +1,32 @@
+# Local chat server. The Vue dev server proxies to this address.
+server:
+  addr: 127.0.0.1:9083
+
+mysql:
+  dsn: ""
+
+redis:
+  addr: 127.0.0.1:6379
+
+kafka:
+  brokers:
+    - 127.0.0.1:9092
+
+objectstore:
+  endpoint: ""
+
+pgvector:
+  dsn: ""
+
+elasticsearch:
+  addr: http://127.0.0.1:9200
+
+neo4j:
+  uri: bolt://127.0.0.1:7687
+
+model:
+  base_url: ""
+  api_key: ""
+
+ragtools:
+  base_url: ""
