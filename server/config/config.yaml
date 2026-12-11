@@ -30,3 +30,10 @@ model:
 
 ragtools:
   base_url: ""
+
+# 对应 Java 的 adminAuth。密码与当前登录页预填值一致。
+adminAuth:
+  username: admin
+  password: admin123456
+  tokenSecret: nexus-agent-pro-admin-token-secret
+  tokenExpireMinutes: 720

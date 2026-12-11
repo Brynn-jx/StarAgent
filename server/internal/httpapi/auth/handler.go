@@ -3,8 +3,10 @@ package auth
 
 import (
 	"net/http"
-
+	"encoding/json"
+	"errors"
 	domain "staragent/server/internal/auth"
+	httpapi "staragent/server/internal/httpapi"
 )
 
 // LoginRequest 是 POST /admin/auth/login 的请求体。
@@ -23,11 +25,36 @@ type LoginVO struct {
 // Login 处理 POST /admin/auth/login：解析请求、调用校验、写统一回包。
 func Login(service *domain.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		req, err := decodeLoginRequest(r)
+		if err != nil {
+			httpapi.Write(w, httpapi.SystemError())
+			return
+		}
+		token, err := service.Login(req.Username, req.Password)
+		if err != nil {
+			var loginErr *domain.LoginError
+			if errors.As(err, &loginErr) {
+				httpapi.Write(w, httpapi.Fail(loginErr.Code, loginErr.Message))
+				return
+			}
+			httpapi.Write(w, httpapi.SystemError())
+			return
+		}
+	
+		httpapi.Write(w, httpapi.OKData(LoginVO{
+			Username:      req.Username,
+			Token:         token.Token,
+			ExpireMinutes: token.ExpireMinutes,
+		}))
 	}
 }
 
 // decodeLoginRequest 读取 JSON 中的 username 和 password。
 func decodeLoginRequest(r *http.Request) (LoginRequest, error) {
-	
-	return LoginRequest{}, nil
+	var req LoginRequest
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		return LoginRequest{}, err
+	}
+	return req, nil
 }

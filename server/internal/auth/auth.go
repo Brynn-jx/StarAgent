@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"os"
+	"gopkg.in/yaml.v3"
 )
 
 // Config 对应系统配置中的 adminAuth 四项。
@@ -44,18 +46,22 @@ func New(cfg Config) *Service {
 	return &Service{cfg: cfg}
 }
 
+type fileConfig struct {
+	AdminAuth Config `yaml:"adminAuth"`
+}
+
 // LoadConfig 从 config.yaml 读取 adminAuth。
 func LoadConfig(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, err
 	}
-	var cfg Config
-	err = yaml.Unmarshal(data, &cfg) // 将yaml数据解析为Config结构体，按照标签映射到结构体字段
+	var cfg fileConfig
+	err = yaml.Unmarshal(data, &cfg) // 先按照键值对解析为fileConfig结构体，再按照标签映射到结构体字段，有两步映射
 	if err != nil {
 		return Config{}, err
 	}
-	return cfg, nil
+	return cfg.AdminAuth, nil
 }
 
 // Login 去掉首尾空格后比较账号密码，通过后签发 Token。

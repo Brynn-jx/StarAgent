@@ -19,7 +19,6 @@ const systemErrorMessage = "系统异常，请稍后重试"
 func OK() Response {
 	return Response{
 		Code: 0,
-		Message: "成功",
 		Data: nil,
 	}
 }
