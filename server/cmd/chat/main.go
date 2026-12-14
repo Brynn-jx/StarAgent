@@ -22,6 +22,7 @@ import (
 	"staragent/server/internal/platform/kafka"
 	appmysql "staragent/server/internal/platform/mysql"
 	"staragent/server/internal/platform/objectstore"
+	"staragent/server/internal/platform/kafka"
 )
 
 
@@ -38,6 +39,7 @@ type fileConfig struct {
 	MySQL struct {
 		DSN string `yaml:"dsn"`
 	} `yaml:"mysql"`
+	Kafka kafka.Config `yaml:"kafka"`
 	ObjectStore objectstore.Config `yaml:"objectstore"`
 	AdminAuth   auth.Config        `yaml:"adminAuth"`
 }
@@ -70,7 +72,12 @@ func serve() error {
 	}
 	catalog := knowledge.NewCatalog(appmysql.NewKnowledgeStore(db))
 	records := appmysql.NewDocumentStore(db, ids)
-	uploadService := document.New(ids, catalog, objects, records, &kafka.Publisher{})
+	queue, err := kafka.New(cfg.Kafka)
+	if err != nil {
+		return err
+	}
+	defer queue.Close()
+	uploadService := document.New(ids, catalog, objects, records, queue)
 	http.HandleFunc("/admin/auth/login", httpauth.Login(auth.New(cfg.AdminAuth)))
 	http.HandleFunc("/manage/document/upload", manage.Upload(uploadService))
 	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
