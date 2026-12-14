@@ -1,0 +1,265 @@
+package document
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strconv"
+	"strings"
+	
+	"staragent/server/internal/knowledge"
+	"staragent/server/internal/platform/id"
+	"staragent/server/internal/platform/kafka"
+	"staragent/server/internal/platform/objectstore"
+)
+
+const (
+	CodeStorageFailed     = 20010 // 原文件写入 MinIO 失败。
+	CodeEmptyFile         = 20003 // 文件内容为空。
+	CodeUnsupportedType   = 20002 // 文件类型不支持。
+	ParseStatusParsing    = 2     // 上传后文档进入解析中。
+	StrategyStatusWaiting = 1     // 上传后策略仍待推荐。
+	IndexStatusWaiting    = 1     // 上传后索引仍待构建。
+	TaskTypeParseRoute    = 1     // 当前任务是解析路由。
+	TaskStatusNew         = 1     // 任务已创建但尚未运行。
+	TaskStageFileUpload   = 1     // 任务当前阶段是文件上传。
+)
+
+// UploadMeta 是前端 meta 中的文档说明。
+type UploadMeta struct {
+	DocumentName    string `json:"documentName"`    // 展示名称，为空时使用原始文件名。
+	OperatorID      string `json:"operatorId"`      // 操作人 ID，前端以字符串提交。
+	KnowledgeBaseID string `json:"knowledgeBaseId"` // 所属知识库 ID，前端以字符串提交。
+	MetadataJSON    string `json:"metadataJson"`    // 可选的文档级 JSON 元数据。
+}
+
+// File 是一次上传的原始文件。
+type File struct {
+	Name        string // 原始文件名，用于识别类型和展示。
+	ContentType string // 浏览器提供的 MIME 类型。
+	Bytes       []byte // 文件内容。
+}
+
+// Document 是上传时要写入的文档记录。
+type Document struct {
+	ID                int64
+	Name              string
+	OriginalFileName  string
+	FileType          int
+	MimeType          string
+	FileSize          int64
+	BucketName        string
+	ObjectName        string
+	ObjectURL         string
+	ParseStatus       int
+	StrategyStatus    int
+	IndexStatus       int
+	KnowledgeBaseID   int64
+	KnowledgeBaseName string
+	MetadataJSON      string
+}
+
+// Task 是伴随文档创建的解析任务。
+type Task struct {
+	ID           int64
+	DocumentID   int64
+	TaskType     int
+	TaskStatus   int
+	CurrentStage int
+	OperatorID   int64
+	RetryCount   int
+}
+
+// UploadResult 是上传成功后返回给前端的数据。
+type UploadResult struct {
+	DocumentID     int64  `json:"documentId"`
+	TaskID         int64  `json:"taskId"`
+	DocumentName   string `json:"documentName"`
+	ParseStatus    int    `json:"parseStatus"`
+	StrategyStatus int    `json:"strategyStatus"`
+	IndexStatus    int    `json:"indexStatus"`
+}
+
+// UploadError 表示可直接展示给前端的上传失败。
+type UploadError struct {
+	Code    int
+	Message string
+}
+
+func (e *UploadError) Error() string {
+	return e.Message
+}
+
+// Repository 保存上传产生的文档和任务。
+type Repository interface 	{
+	SaveDocumentTaskLog(ctx context.Context, doc Document, task Task) error
+}
+
+// Service 按上传、入库、投递消息的顺序处理文档。
+type Service struct {
+	IDs       *id.Generator       // 生成文档 ID 和任务 ID。
+	Knowledge *knowledge.Catalog  // 确认知识库存在且可用。
+	Objects   *objectstore.Client // 保存原始文件。
+	Records   Repository         // 保存文档和任务。
+	Queue     *kafka.Publisher    // 事务提交后投递解析消息。
+}
+
+// New 组装上传所需的依赖。
+func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher) *Service {
+	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue}
+}
+
+// Upload 校验文件，保存原件和记录，并在提交后投递解析任务。
+func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (UploadResult, error) {
+	if err := validateFile(file); err != nil {
+		return UploadResult{}, err
+	}
+
+	knowledgeBaseID, err := parseRequiredID(meta.KnowledgeBaseID)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	base, err := s.Knowledge.RequireEnabled(knowledgeBaseID)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	if strings.TrimSpace(meta.MetadataJSON) != "" && !json.Valid([]byte(meta.MetadataJSON)) {
+		return UploadResult{}, &UploadError{Code: 10054, Message: "metadataJson 格式非法。"}
+	}
+
+	documentID, err := s.IDs.Next()
+	if err != nil {
+		return UploadResult{}, err
+	}
+	stored, err := s.Objects.UploadOriginal(ctx, documentID, file.Name, file.ContentType, file.Bytes)
+	if err != nil {
+		return UploadResult{}, &UploadError{Code: CodeStorageFailed, Message: "文件存储失败"}
+	}
+
+	taskID, err := s.IDs.Next()
+	if err != nil {
+		return UploadResult{}, err
+	}
+	operatorID, err := parseOptionalID(meta.OperatorID)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	fileType, err := fileTypeOf(file.Name)
+	if err != nil {
+		return UploadResult{}, err
+	}
+
+	doc := newDocument(documentID, file, meta, fileType, base, stored)
+	task := newParseTask(taskID, doc.ID, operatorID)
+	if err := s.Records.SaveDocumentTaskLog(ctx, doc, task); err != nil {
+		return UploadResult{}, err
+	}
+	if err := s.Queue.SendParseRoute(kafka.ParseRouteMessage{
+		DocumentID: doc.ID,
+		TaskID:     task.ID,
+	}); err != nil {
+		return UploadResult{}, err
+	}
+
+	return UploadResult{
+		DocumentID:     doc.ID,
+		TaskID:         task.ID,
+		DocumentName:   doc.Name,
+		ParseStatus:    doc.ParseStatus,
+		StrategyStatus: doc.StrategyStatus,
+		IndexStatus:    doc.IndexStatus,
+	}, nil
+}
+
+// validateFile 拒绝空文件、缺失文件名和不支持的扩展名。
+func validateFile(file File) error {
+	if len(file.Bytes) == 0 {
+		return &UploadError{Code: CodeEmptyFile, Message: "文件内容为空"}
+	}
+	if strings.TrimSpace(file.Name) == "" {
+		return &UploadError{Code: CodeUnsupportedType, Message: "文件名缺失"}
+	}
+	_, err := fileTypeOf(file.Name)
+	return err
+}
+
+func fileTypeOf(name string) (int, error) {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return 1, nil
+	case ".doc":
+		return 2, nil
+	case ".docx":
+		return 3, nil
+	case ".txt":
+		return 4, nil
+	case ".md":
+		return 5, nil
+	case ".html", ".htm":
+		return 6, nil
+	case ".xlsx":
+		return 7, nil
+	default:
+		return 0, &UploadError{Code: CodeUnsupportedType, Message: "文件类型不支持"}
+	}
+}
+
+func parseRequiredID(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, &UploadError{Code: 10054, Message: "knowledgeBaseId不能为空。"}
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, &UploadError{Code: 10054, Message: "id 格式非法。"}
+	}
+	return id, nil
+}
+
+func parseOptionalID(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, &UploadError{Code: 10054, Message: "id 格式非法。"}
+	}
+	return id, nil
+}
+
+func newDocument(id int64, file File, meta UploadMeta, fileType int, base knowledge.Base, stored objectstore.StoredObject) Document {
+	name := file.Name
+	if strings.TrimSpace(meta.DocumentName) != "" {
+		name = strings.TrimSpace(meta.DocumentName)
+	}
+	return Document{
+		ID:                id,
+		Name:              name,
+		OriginalFileName:  file.Name,
+		FileType:          fileType,
+		MimeType:          file.ContentType,
+		FileSize:          int64(len(file.Bytes)),
+		BucketName:        stored.BucketName,
+		ObjectName:        stored.ObjectName,
+		ObjectURL:         stored.ObjectURL,
+		ParseStatus:       ParseStatusParsing,
+		StrategyStatus:    StrategyStatusWaiting,
+		IndexStatus:       IndexStatusWaiting,
+		KnowledgeBaseID:   base.ID,
+		KnowledgeBaseName: base.Name,
+		MetadataJSON:      meta.MetadataJSON,
+	}
+}
+
+func newParseTask(id, documentID, operatorID int64) Task {
+	return Task{
+		ID:           id,
+		DocumentID:   documentID,
+		TaskType:     TaskTypeParseRoute,
+		TaskStatus:   TaskStatusNew,
+		CurrentStage: TaskStageFileUpload,
+		OperatorID:   operatorID,
+		RetryCount:   0,
+	}
+}
