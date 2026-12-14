@@ -2,7 +2,6 @@ package manage
 
 import (
 	"net/http"
-	"strings"
 	"encoding/json"
 	"io"
 	"errors"
@@ -54,12 +53,20 @@ func readUpload(r *http.Request) (document.File, document.UploadMeta, error) {
 		return document.File{}, document.UploadMeta{}, err
 	}
 
-	var meta document.UploadMeta
-	if raw := strings.TrimSpace(r.FormValue("meta")); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &meta); err != nil {
-			return document.File{}, document.UploadMeta{}, err
-		}
+	metaFile, _, err := r.FormFile("meta")
+	if err != nil {
+		return document.File{}, document.UploadMeta{}, err
 	}
+	defer metaFile.Close()
+	raw, err := io.ReadAll(metaFile)
+	if err != nil {
+		return document.File{}, document.UploadMeta{}, err
+	}
+	var meta document.UploadMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return document.File{}, document.UploadMeta{}, err
+	}
+
 	return document.File{
 		Name:        header.Filename,
 		ContentType: header.Header.Get("Content-Type"),
