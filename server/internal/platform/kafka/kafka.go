@@ -1,15 +1,106 @@
 package kafka
 
-// ParseRouteMessage 是上传成功后投递的解析消息，不包含文件内容。
-type ParseRouteMessage struct {
-	DocumentID int64 `json:"documentId"` // 已提交的文档 ID。
-	TaskID     int64 `json:"taskId"`     // 已提交的解析任务 ID。
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
+	"github.com/segmentio/kafka-go/tls"
+)
+
+type Config struct {
+	Brokers  []string `yaml:"brokers"`
+	Topic    string   `yaml:"topic"`
+	Username string   `yaml:"username"`
+	Password string   `yaml:"password"`
 }
 
-// Publisher 向文档解析主题发送消息。
-type Publisher struct{}
+type ParseRouteMessage struct {
+	DocumentID int64 `json:"documentId"`
+	TaskID     int64 `json:"taskId"`
+}
 
-// SendParseRoute 在数据库事务提交后发送解析消息。
-func (p *Publisher) SendParseRoute(message ParseRouteMessage) error {
+type Publisher struct {
+	writer    *kafka.Writer
+	transport *kafka.Transport
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func New(cfg Config) (*Publisher, error) {
+	if len(cfg.Brokers) == 0 {
+		return nil, errors.New("kafka: brokers 不能为空")
+	}
+	if strings.TrimSpace(cfg.Topic) == "" {
+		return nil, errors.New("kafka: topic 不能为空")
+	}
+
+	if strings.TrimSpace(cfg.Username) != "" {
+		if strings.TrimSpace(cfg.Password) == "" {
+			return nil, errors.New("kafka: password 为空")
+		}
+		publisher.transport = &kafka.Transport{
+			SASL: plain.Mechanism{
+				Username: cfg.Username,
+				Password: cfg.Password,
+			},
+			TLS:  &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+	}
+
+	return &Publisher{
+		writer: &kafka.Writer{
+			Addr:                   kafka.TCP(cfg.Brokers...),
+			Topic:                  cfg.Topic,
+			Balancer:               &kafka.Murmur2Balancer{},
+			RequiredAcks:           kafka.RequireAll,
+			Async:                  false,
+			BatchSize:              100,
+			BatchTimeout:           10 * time.Millisecond,
+			WriteBackoffMin:        100 * time.Millisecond,
+			WriteBackoffMax:        time.Second,
+			Compression:            kafka.Snappy,
+			AllowAutoTopicCreation: false,
+			Transport:              transport,
+		},
+	}, nil
+}
+
+func (p *Publisher) SendParseRoute(ctx context.Context, message ParseRouteMessage) error {
+	if message.DocumentID <= 0 || message.TaskID <= 0 {
+		return fmt.Errorf("kafka: 文档或任务 ID 非法 docID=%d taskID=%d", message.DocumentID, message.TaskID)
+	}
+	body, err := json.Marshal(message)
+	if err != nil {
+		return fmt.Errorf("kafka: 编码解析路由失败 docID=%d taskID=%d: %w", message.DocumentID, message.TaskID, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := p.writer.WriteMessages(ctx, kafka.Message{
+		Key:   []byte(strconv.FormatInt(message.DocumentID, 10)),
+		Value: body,
+	}); err != nil {
+		return fmt.Errorf("kafka: 发送解析路由失败 docID=%d taskID=%d: %w", message.DocumentID, message.TaskID, err)
+	}
 	return nil
+}
+
+func (p *Publisher) Close() error {
+	if p == nil || p.writer == nil {
+		return nil
+	}
+	p.closeOnce.Do(func() {
+		p.closeErr = p.writer.Close()
+		if p.transport != nil {
+			p.transport.Close()
+		}
+	})
+	return p.closeErr
 }
