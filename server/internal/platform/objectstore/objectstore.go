@@ -179,3 +179,15 @@ func randomHex(n int) (string, error) {
 	}
 	return hex.EncodeToString(b), nil
 }
+
+// RemoveOriginal 删除原始文件。
+func (c *Client) RemoveOriginal(ctx context.Context, stored StoredObject) error {
+	if strings.TrimSpace(stored.BucketName) == "" || strings.TrimSpace(stored.ObjectName) == "" {
+		return fmt.Errorf("objectstore: 缺少要删除的对象位置")
+	}
+	err := c.client.RemoveObject(ctx, stored.BucketName, stored.ObjectName, minio.RemoveObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("objectstore: 删除对象 %q 失败: %w", stored.ObjectName, err)
+	}
+	return nil
+}

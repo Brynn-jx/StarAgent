@@ -131,10 +131,21 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	if err != nil {
 		return UploadResult{}, err
 	}
+	// 上传到 MinIO
 	stored, err := s.Objects.UploadOriginal(ctx, documentID, file.Name, file.ContentType, file.Bytes)
 	if err != nil {
 		return UploadResult{}, &UploadError{Code: CodeStorageFailed, Message: "文件存储失败"}
 	}
+
+	saved := false
+	defer func() {
+		if saved {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Objects.RemoveOriginal(cleanupCtx, stored)
+	}()
 
 	taskID, err := s.IDs.Next()
 	if err != nil {
@@ -154,6 +165,7 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	if err := s.Records.SaveDocumentTaskLog(ctx, doc, task); err != nil {
 		return UploadResult{}, err
 	}
+	saved = true
 	if err := s.Queue.SendParseRoute(kafka.ParseRouteMessage{
 		DocumentID: doc.ID,
 		TaskID:     task.ID,
