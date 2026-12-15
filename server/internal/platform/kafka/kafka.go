@@ -9,10 +9,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"crypto/tls"
 
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
-	"github.com/segmentio/kafka-go/tls"
 )
 
 type Config struct {
@@ -42,20 +42,21 @@ func New(cfg Config) (*Publisher, error) {
 		return nil, errors.New("kafka: topic 不能为空")
 	}
 
+	var transport *kafka.Transport
 	if strings.TrimSpace(cfg.Username) != "" {
 		if strings.TrimSpace(cfg.Password) == "" {
 			return nil, errors.New("kafka: password 为空")
 		}
-		publisher.transport = &kafka.Transport{
+		transport = &kafka.Transport{
 			SASL: plain.Mechanism{
 				Username: cfg.Username,
 				Password: cfg.Password,
 			},
-			TLS:  &tls.Config{MinVersion: tls.VersionTLS12},
+			TLS: &tls.Config{MinVersion: tls.VersionTLS12},
 		}
 	}
-
 	return &Publisher{
+		transport: transport,
 		writer: &kafka.Writer{
 			Addr:                   kafka.TCP(cfg.Brokers...),
 			Topic:                  cfg.Topic,
@@ -99,7 +100,7 @@ func (p *Publisher) Close() error {
 	p.closeOnce.Do(func() {
 		p.closeErr = p.writer.Close()
 		if p.transport != nil {
-			p.transport.Close()
+			p.transport.CloseIdleConnections()
 		}
 	})
 	return p.closeErr
