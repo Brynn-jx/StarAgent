@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	
 	"staragent/server/internal/knowledge"
 	"staragent/server/internal/platform/id"
@@ -166,7 +167,7 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 		return UploadResult{}, err
 	}
 	saved = true
-	if err := s.Queue.SendParseRoute(kafka.ParseRouteMessage{
+	if err := s.Queue.SendParseRoute(ctx, kafka.ParseRouteMessage{
 		DocumentID: doc.ID,
 		TaskID:     task.ID,
 	}); err != nil {
