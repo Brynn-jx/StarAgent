@@ -55,23 +55,23 @@ func New(cfg Config) (*Publisher, error) {
 			TLS: &tls.Config{MinVersion: tls.VersionTLS12},
 		}
 	}
-	return &Publisher{
-		transport: transport,
-		writer: &kafka.Writer{
-			Addr:                   kafka.TCP(cfg.Brokers...),
-			Topic:                  cfg.Topic,
-			Balancer:               &kafka.Murmur2Balancer{},
-			RequiredAcks:           kafka.RequireAll,
-			Async:                  false,
-			BatchSize:              100,
-			BatchTimeout:           10 * time.Millisecond,
-			WriteBackoffMin:        100 * time.Millisecond,
-			WriteBackoffMax:        time.Second,
-			Compression:            kafka.Snappy,
-			AllowAutoTopicCreation: false,
-			Transport:              transport,
-		},
-	}, nil
+	writer := &kafka.Writer{
+		Addr:                   kafka.TCP(cfg.Brokers...),
+		Topic:                  cfg.Topic,
+		Balancer:               &kafka.Murmur2Balancer{},
+		RequiredAcks:           kafka.RequireAll,
+		Async:                  false,
+		BatchSize:              100,
+		BatchTimeout:           10 * time.Millisecond,
+		WriteBackoffMin:        100 * time.Millisecond,
+		WriteBackoffMax:        time.Second,
+		Compression:            kafka.Snappy,
+		AllowAutoTopicCreation: false,
+	}
+	if transport != nil {
+		writer.Transport = transport
+	}
+	return &Publisher{transport: transport, writer: writer}, nil
 }
 
 func (p *Publisher) SendParseRoute(ctx context.Context, message ParseRouteMessage) error {
