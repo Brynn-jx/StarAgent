@@ -2,28 +2,27 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 
-
-	"gopkg.in/yaml.v3"
 	_ "github.com/go-sql-driver/mysql"
-
+	"gopkg.in/yaml.v3"
 
 	"staragent/server/internal/auth"
 	"staragent/server/internal/document"
-	"staragent/server/internal/knowledge"
 	httpauth "staragent/server/internal/httpapi/auth"
 	"staragent/server/internal/httpapi/manage"
+	"staragent/server/internal/knowledge"
 	"staragent/server/internal/platform/id"
 	"staragent/server/internal/platform/kafka"
 	appmysql "staragent/server/internal/platform/mysql"
 	"staragent/server/internal/platform/objectstore"
+	"staragent/server/internal/ragtools"
 )
-
 
 func main() {
 	if err := serve(); err != nil {
@@ -38,8 +37,9 @@ type fileConfig struct {
 	MySQL struct {
 		DSN string `yaml:"dsn"`
 	} `yaml:"mysql"`
-	Kafka kafka.Config `yaml:"kafka"`
+	Kafka       kafka.Config       `yaml:"kafka"`
 	ObjectStore objectstore.Config `yaml:"objectstore"`
+	RagTools    ragtools.Config    `yaml:"ragtools"`
 	AdminAuth   auth.Config        `yaml:"adminAuth"`
 }
 
@@ -71,12 +71,25 @@ func serve() error {
 	}
 	catalog := knowledge.NewCatalog(appmysql.NewKnowledgeStore(db))
 	records := appmysql.NewDocumentStore(db, ids)
+	parser, err := ragtools.New(cfg.RagTools)
+	if err != nil {
+		return err
+	}
 	queue, err := kafka.New(cfg.Kafka)
 	if err != nil {
 		return err
 	}
 	defer queue.Close()
-	uploadService := document.New(ids, catalog, objects, records, queue)
+	consumer, err := kafka.NewConsumer(cfg.Kafka)
+	if err != nil {
+		return err
+	}
+	uploadService := document.New(ids, catalog, objects, records, queue, parser)
+	go func() {
+		if err := consumer.Run(context.Background(), uploadService.HandleParseRoute); err != nil {
+			log.Printf("解析消费者退出: %v", err)
+		}
+	}()
 	http.HandleFunc("/admin/auth/login", httpauth.Login(auth.New(cfg.AdminAuth)))
 	http.HandleFunc("/manage/document/upload", manage.Upload(uploadService))
 	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))

@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	
+
 	"staragent/server/internal/knowledge"
 	"staragent/server/internal/platform/id"
 	"staragent/server/internal/platform/kafka"
 	"staragent/server/internal/platform/objectstore"
+	"staragent/server/internal/ragtools"
 )
 
 const (
@@ -91,9 +92,16 @@ func (e *UploadError) Error() string {
 	return e.Message
 }
 
-// Repository 保存上传产生的文档和任务。
-type Repository interface 	{
+// Repository 保存上传产生的文档和任务，并供解析流程读取和更新这些记录。
+type Repository interface {
 	SaveDocumentTaskLog(ctx context.Context, doc Document, task Task) error
+	FindDocument(ctx context.Context, documentID int64) (ParseDocument, error)
+	FindTask(ctx context.Context, taskID int64) (ParseTask, error)
+	MarkDocumentParsing(ctx context.Context, documentID int64) error
+	MarkTaskParsing(ctx context.Context, taskID int64, start time.Time) error
+	AppendTaskLog(ctx context.Context, entry TaskLog) error
+	MarkDocumentFailed(ctx context.Context, documentID int64, message string) error
+	MarkTaskFailed(ctx context.Context, taskID int64, stage int, start time.Time, message string) error
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
@@ -101,13 +109,14 @@ type Service struct {
 	IDs       *id.Generator       // 生成文档 ID 和任务 ID。
 	Knowledge *knowledge.Catalog  // 确认知识库存在且可用。
 	Objects   *objectstore.Client // 保存原始文件。
-	Records   Repository         // 保存文档和任务。
+	Records   Repository          // 保存文档和任务，并在解析时更新它们。
 	Queue     *kafka.Publisher    // 事务提交后投递解析消息。
+	Parser    *ragtools.Client    // 把原始文件交给 Python 解析服务。
 }
 
-// New 组装上传所需的依赖。
-func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher) *Service {
-	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue}
+// New 组装上传和解析所需的依赖。
+func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher, parser *ragtools.Client) *Service {
+	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue, Parser: parser}
 }
 
 // Upload 校验文件，保存原件和记录，并在提交后投递解析任务。
