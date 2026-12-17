@@ -8,25 +8,46 @@ import (
 	"time"
 	"database/sql"
 	"encoding/base64"
-	"staragent/server/internal/ragtools"
 
+	"staragent/server/internal/ragtools"
 	"staragent/server/internal/platform/kafka"
 )
 
+// 任务状态，写入 nexus_agent_document_task.task_status。
 const (
-	TaskStatusRunning     = 2 // 解析消费者开始处理后，任务进入进行中。
-	TaskStatusSuccess     = 3 // 解析和策略推荐都完成后，任务成功。
-	TaskStatusFailed      = 4 // 任一步失败后，任务失败。
+	TaskStatusRunning = 2 // 解析消费者开始处理后，任务进入进行中。
+	TaskStatusSuccess = 3 // 解析和策略推荐都完成后，任务成功。
+	TaskStatusFailed  = 4 // 任一步失败后，任务失败。
+)
+
+// 任务阶段，写入 nexus_agent_document_task.current_stage。
+const (
 	TaskStageContentParse = 2 // 当前阶段是内容解析。
 	TaskStageStrategy     = 3 // 解析产物保存完成后，进入策略路由。
-	ParseStatusSuccess    = 3 // 文档解析成功。
-	ParseStatusFailed     = 4 // 文档解析失败。
-	LogEventStart         = 1 // 任务日志：阶段开始。
-	LogEventComplete      = 2 // 任务日志：阶段完成。
-	LogEventFailed        = 3 // 任务日志：阶段失败。
-	LogLevelInfo          = 1
-	LogLevelError         = 3
-	OperatorTypeSystem    = 1 // 解析由系统消费者触发，不是用户。
+)
+
+// 文档解析状态，写入 nexus_agent_document.parse_status。
+const (
+	ParseStatusSuccess = 3 // 文档解析成功。
+	ParseStatusFailed  = 4 // 文档解析失败。
+)
+
+// 日志事件，写入 nexus_agent_document_task_log.event_type。
+const (
+	LogEventStart    = 1 // 阶段开始。
+	LogEventComplete = 2 // 阶段完成。
+	LogEventFailed   = 3 // 阶段失败。
+)
+
+// 日志级别，写入 nexus_agent_document_task_log.log_level。
+const (
+	LogLevelInfo  = 1
+	LogLevelError = 3
+)
+
+// 操作人类型，写入 nexus_agent_document_task_log.operator_type。
+const (
+	OperatorTypeSystem = 1 // 解析由系统消费者触发。
 )
 
 // ParseDocument 是解析时从文档表读出的字段。
@@ -129,6 +150,26 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 	}
 	if strings.TrimSpace(result.ParsedText) == "" {
 		return markParseFailed(ctx, s, doc.ID, task.ID, start, errors.New("解析结果 parsedText 为空"))
+	}
+
+	textPath, err := s.Objects.UploadParsedText(ctx, doc.ID, result.ParsedText)
+	if err != nil {
+		return markParseFailed(ctx, s, doc.ID, task.ID, start, err)
+	}
+	if err := s.Records.MarkDocumentParsed(ctx, doc.ID, task.ID, textPath, result.CharCount, result.TokenCount); err != nil {
+		return markParseFailed(ctx, s, doc.ID, task.ID, start, err)
+	}
+	if err := s.Records.AppendTaskLog(ctx, TaskLog{
+		TaskID:       task.ID,
+		DocumentID:   doc.ID,
+		StageType:    TaskStageContentParse,
+		EventType:    LogEventComplete,
+		LogLevel:     LogLevelInfo,
+		OperatorType: OperatorTypeSystem,
+		Content:      "文档解析完成。",
+		DetailJSON:   fmt.Sprintf(`{"parseTextPath":%q,"charCount":%d,"tokenCount":%d}`, textPath, result.CharCount, result.TokenCount),
+	}); err != nil {
+		return markParseFailed(ctx, s, doc.ID, task.ID, start, err)
 	}
 	return nil
 }

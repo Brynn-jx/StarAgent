@@ -92,6 +92,9 @@ func serve() error {
 	}()
 	http.HandleFunc("/admin/auth/login", httpauth.Login(auth.New(cfg.AdminAuth)))
 	http.HandleFunc("/manage/document/upload", manage.Upload(uploadService))
+	http.HandleFunc("/manage/document/detail/query", manage.QueryDocumentDetail(uploadService))
+	http.HandleFunc("/manage/document/parse-route/progress/query", manage.QueryParseProgress(uploadService))
+	http.HandleFunc("/manage/document/task/log/query", manage.QueryTaskLogs(uploadService))
 	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
 	return http.ListenAndServe(cfg.Server.Addr, nil)
 }

@@ -74,8 +74,8 @@ type Task struct {
 
 // UploadResult 是上传成功后返回给前端的数据。
 type UploadResult struct {
-	DocumentID     int64  `json:"documentId"`
-	TaskID         int64  `json:"taskId"`
+	DocumentID     string `json:"documentId"`
+	TaskID         string `json:"taskId"`
 	DocumentName   string `json:"documentName"`
 	ParseStatus    int    `json:"parseStatus"`
 	StrategyStatus int    `json:"strategyStatus"`
@@ -102,6 +102,15 @@ type Repository interface {
 	AppendTaskLog(ctx context.Context, entry TaskLog) error
 	MarkDocumentFailed(ctx context.Context, documentID int64, message string) error
 	MarkTaskFailed(ctx context.Context, taskID int64, stage int, start time.Time, message string) error
+	FindProgressDocument(ctx context.Context, documentID int64) (ProgressDocument, error)
+	FindDocumentDetail(ctx context.Context, documentID int64) (DocumentDetailSource, error)
+	FindProgressTask(ctx context.Context, taskID int64) (ProgressTask, error)
+	FindLatestParseTask(ctx context.Context, documentID int64) (ProgressTask, error)
+	FindLatestTask(ctx context.Context, documentID int64) (ProgressTask, error)
+	ListTaskLogs(ctx context.Context, taskID, sinceLogID int64, limit int) ([]TaskLogRecord, error)
+	CountTaskLogs(ctx context.Context, taskID int64) (int64, error)
+	ListTaskLogsPage(ctx context.Context, taskID int64, offset, limit int) ([]TaskLogRecord, error)
+	MarkDocumentParsed(ctx context.Context, documentID, taskID int64, textPath string, charCount, tokenCount int) error
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
@@ -184,8 +193,8 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	}
 
 	return UploadResult{
-		DocumentID:     doc.ID,
-		TaskID:         task.ID,
+		DocumentID:     strconv.FormatInt(doc.ID, 10),
+		TaskID:         strconv.FormatInt(task.ID, 10),
 		DocumentName:   doc.Name,
 		ParseStatus:    doc.ParseStatus,
 		StrategyStatus: doc.StrategyStatus,

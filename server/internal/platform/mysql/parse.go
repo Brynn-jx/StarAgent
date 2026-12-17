@@ -77,6 +77,22 @@ func (s *DocumentStore) AppendTaskLog(ctx context.Context, entry document.TaskLo
 	return err
 }
 
+// MarkDocumentParsed 把文档标成解析成功，并记录解析文本路径、字符数和 token 数。
+func (s *DocumentStore) MarkDocumentParsed(ctx context.Context, documentID, taskID int64, textPath string, charCount, tokenCount int) error {
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE nexus_agent_document
+		SET parse_status = 3,
+			parse_text_path = ?,
+			char_count = ?,
+			token_count = ?,
+			parse_error_msg = NULL,
+			last_parse_task_id = ?,
+			edit_time = NOW()
+		WHERE id = ?`,
+		textPath, charCount, tokenCount, taskID, documentID)
+	return err
+}
+
 // MarkDocumentFailed 把文档标成解析失败，并保存失败原因。
 func (s *DocumentStore) MarkDocumentFailed(ctx context.Context, documentID int64, message string) error {
 	// UPDATE nexus_agent_document

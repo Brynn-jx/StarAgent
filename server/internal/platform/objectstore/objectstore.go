@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"io"
+	"strconv"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -24,7 +25,7 @@ type Config struct {
 	SecretKey           string `yaml:"secretKey"`             // 访问密码。
 	BucketName          string `yaml:"bucket_name"`           // 文档桶；不存在时应自动创建。
 	ObjectPrefix        string `yaml:"object_prefix"`         // 原始文件前缀，使用 rag/document。
-	ParsedTextPrefix    string `yaml:"parsed_text_prefix"`    // 解析纯文本前缀，使用 rag/parsed-text。
+	ParseTextPrefix     string `yaml:"parse_text_prefix"`     // 解析纯文本前缀，使用 rag/parsed-text。
 	ParseArtifactPrefix string `yaml:"parse_artifact_prefix"` // 解析产物前缀，使用 rag/parse-artifact。
 }
 
@@ -207,4 +208,27 @@ func (c *Client) RemoveOriginal(ctx context.Context, stored StoredObject) error 
 		return fmt.Errorf("objectstore: 删除对象 %q 失败: %w", stored.ObjectName, err)
 	}
 	return nil
+}
+
+// UploadParsedText 把解析纯文本保存到 <ParseTextPrefix>/<documentID>.txt。
+func (c *Client) UploadParsedText(ctx context.Context, documentID int64, text string) (string, error) {
+	if documentID <= 0 {
+		return "", fmt.Errorf("objectstore: documentID 非法: %d", documentID)
+	}
+	if err := c.ensureBucket(ctx); err != nil {
+		return "", err
+	}
+	prefix := strings.Trim(c.cfg.ParseTextPrefix, "/")
+	if prefix == "" {
+		prefix = "rag/parsed-text"
+	}
+	objectName := prefix + "/" + strconv.FormatInt(documentID, 10) + ".txt"
+	body := []byte(text)
+	_, err := c.client.PutObject(ctx, c.cfg.BucketName, objectName, bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{
+		ContentType: "text/plain; charset=utf-8",
+	})
+	if err != nil {
+		return "", fmt.Errorf("objectstore: 上传解析文本 %q 失败: %w", objectName, err)
+	}
+	return objectName, nil
 }
