@@ -1,0 +1,26 @@
+# Python rag-tools local configuration.
+# Environment variables still take precedence over this file.
+
+ragTools:
+  documentParser:
+    aliyunDocMind:
+      endpoint: "${RAG_TOOLS_ALIYUN_DOCMIND_ENDPOINT:docmind-api.cn-hangzhou.aliyuncs.com}"
+      accessKeyId: "${ALIBABA_CLOUD_ACCESS_KEY_ID:}"
+      accessKeySecret: "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:}"
+      timeoutSeconds: 600
+      pollIntervalSeconds: 3
+      maxResultPages: 200
+      llmEnhancement: true
+      enhancementMode: "VLM"
+      formulaEnhancement: true
+      outputHtmlTable: true
+      outputFormats: "markdown,visualLayoutInfo"
+  llm:
+    # OpenAI-compatible chat completions base URL.
+    # DashScope example: https://dashscope.aliyuncs.com/compatible-mode/v1
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    # Supports Spring-style environment placeholders, for example ${ALI_BAI_LIAN_API_KEY}.
+    apiKey: "${ALI_BAI_LIAN_API_KEY}"
+    # Example: qwen-plus-latest
+    model: "qwen-plus-latest"
+    timeoutSeconds: 120
