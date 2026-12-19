@@ -31,6 +31,7 @@ type DocumentDetailSource struct {
 	ParseErrorMsg     string
 	KnowledgeBaseID   int64
 	KnowledgeBaseName string
+	CurrentPlanID     int64
 	CreateTime        time.Time
 }
 
@@ -57,6 +58,7 @@ type DocumentDetailResult struct {
 	LatestTaskTypeName   string `json:"latestTaskTypeName"`
 	LatestTaskStatus     int    `json:"latestTaskStatus"`
 	LatestTaskStatusName string `json:"latestTaskStatusName"`
+	CurrentPlanID        string `json:"currentPlanId"`
 	CreateTime           string `json:"createTime"`
 }
 
@@ -68,6 +70,7 @@ type ProgressDocument struct {
 	StrategyStatus int
 	IndexStatus    int
 	ParseErrorMsg  string
+	CurrentPlanID  int64
 }
 
 // ProgressTask 是进度查询和任务日志需要的任务字段。
@@ -180,6 +183,7 @@ func (s *Service) QueryDocumentDetail(ctx context.Context, documentID int64) (Do
 		ParseErrorMsg:      doc.ParseErrorMsg,
 		KnowledgeBaseID:    formatID(doc.KnowledgeBaseID),
 		KnowledgeBaseName:  doc.KnowledgeBaseName,
+		CurrentPlanID:      formatID(doc.CurrentPlanID),
 		CreateTime:         formatTime(doc.CreateTime),
 	}
 	if task.ID > 0 {
@@ -306,7 +310,7 @@ func buildProgress(doc ProgressDocument, task ProgressTask, logs []TaskLogRecord
 		StrategyStatus:     doc.StrategyStatus,
 		StrategyStatusName: strategyStatusName(doc.StrategyStatus),
 		ParseMode:          parseMode(doc.FileType),
-		PlanReady:          false,
+		PlanReady:          doc.CurrentPlanID > 0,
 		ErrorMsg:           errorMsg,
 		Running:            task.ID > 0 && (task.TaskStatus == TaskStatusNew || task.TaskStatus == TaskStatusRunning),
 		TotalLogCount:      total,

@@ -12,16 +12,25 @@ import (
 func (s *DocumentStore) FindDocument(ctx context.Context, documentID int64) (document.ParseDocument, error) {
 	// 从 nexus_agent_document 读取 id、original_file_name、file_type、mime_type、
 	// bucket_name、object_name、parse_status。条件是 id 且 status=1。
-	row := s.db.QueryRowContext(ctx,
-		`SELECT id, original_file_name, file_type, mime_type, bucket_name, object_name, parse_status 
-		 FROM nexus_agent_document WHERE id = ? AND status = 1`, documentID)
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, original_file_name, file_type, mime_type, bucket_name, object_name,
+			parse_status, strategy_status, last_parse_task_id, current_plan_id
+		FROM nexus_agent_document WHERE id = ? AND status = 1`, documentID)
 	var doc document.ParseDocument
-	if err := row.Scan(&doc.ID, &doc.OriginalFileName, &doc.FileType, &doc.MimeType, &doc.BucketName, &doc.ObjectName, &doc.ParseStatus); err != nil {
+	var mime sql.NullString
+	var lastParseTaskID, currentPlanID sql.NullInt64
+	if err := row.Scan(
+		&doc.ID, &doc.OriginalFileName, &doc.FileType, &mime, &doc.BucketName, &doc.ObjectName,
+		&doc.ParseStatus, &doc.StrategyStatus, &lastParseTaskID, &currentPlanID,
+	); err != nil {
 		if err == sql.ErrNoRows {
 			return document.ParseDocument{}, sql.ErrNoRows
 		}
 		return document.ParseDocument{}, err
 	}
+	doc.MimeType = mime.String
+	doc.LastParseTaskID = lastParseTaskID.Int64
+	doc.CurrentPlanID = currentPlanID.Int64
 	return doc, nil
 }
 
@@ -108,7 +117,27 @@ func (s *DocumentStore) MarkTaskFailed(ctx context.Context, taskID int64, stage 
 	// UPDATE nexus_agent_document_task
 	// SET task_status=4, current_stage=?, finish_time=?, cost_millis=?, error_msg=?, edit_time=NOW()
 	// WHERE id=?。
+	finish := time.Now()
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE nexus_agent_document_task SET task_status=4, current_stage=?, finish_time=?, cost_millis=?, error_msg=?, edit_time=NOW() WHERE id=?`, stage, time.Now(), time.Now().Sub(start).Milliseconds(), message, taskID)
+		`UPDATE nexus_agent_document_task SET task_status=4, current_stage=?, finish_time=?, cost_millis=?, error_msg=?, edit_time=NOW() WHERE id=?`,
+		stage, finish, finish.Sub(start).Milliseconds(), message, taskID)
+	return err
+}
+
+// MarkTaskStage 只更新任务当前阶段，解析完成后进入策略推荐。
+func (s *DocumentStore) MarkTaskStage(ctx context.Context, taskID int64, stage int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE nexus_agent_document_task SET current_stage=?, edit_time=NOW() WHERE id=?`, stage, taskID)
+	return err
+}
+
+// MarkTaskSucceeded 把任务标成成功，并记录结束时间和耗时。
+func (s *DocumentStore) MarkTaskSucceeded(ctx context.Context, taskID int64, stage int, start time.Time) error {
+	finish := time.Now()
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE nexus_agent_document_task
+		SET task_status=3, current_stage=?, finish_time=?, cost_millis=?, error_msg=NULL, edit_time=NOW()
+		WHERE id=?`,
+		stage, finish, finish.Sub(start).Milliseconds(), taskID)
 	return err
 }

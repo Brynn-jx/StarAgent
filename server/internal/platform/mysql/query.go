@@ -9,16 +9,18 @@ import (
 
 func (s *DocumentStore) FindProgressDocument(ctx context.Context, documentID int64) (document.ProgressDocument, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, file_type, parse_status, strategy_status, index_status, parse_error_msg
+		SELECT id, file_type, parse_status, strategy_status, index_status, parse_error_msg, current_plan_id
 		FROM nexus_agent_document
 		WHERE id = ? AND status = 1`, documentID)
 	var doc document.ProgressDocument
 	var parseError sql.NullString
-	err := row.Scan(&doc.ID, &doc.FileType, &doc.ParseStatus, &doc.StrategyStatus, &doc.IndexStatus, &parseError)
+	var planID sql.NullInt64
+	err := row.Scan(&doc.ID, &doc.FileType, &doc.ParseStatus, &doc.StrategyStatus, &doc.IndexStatus, &parseError, &planID)
 	if err != nil {
 		return document.ProgressDocument{}, err
 	}
 	doc.ParseErrorMsg = parseError.String
+	doc.CurrentPlanID = planID.Int64
 	return doc, nil
 }
 
@@ -26,16 +28,17 @@ func (s *DocumentStore) FindDocumentDetail(ctx context.Context, documentID int64
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, document_name, original_file_name, file_type, mime_type, file_size,
 			parse_status, strategy_status, index_status, parse_error_msg,
-			knowledge_base_id, knowledge_base_name, create_time
+			knowledge_base_id, knowledge_base_name, current_plan_id, create_time
 		FROM nexus_agent_document
 		WHERE id = ? AND status = 1`, documentID)
 	var doc document.DocumentDetailSource
 	var mime, parseError, baseName sql.NullString
+	var planID sql.NullInt64
 	var created sql.NullTime
 	err := row.Scan(
 		&doc.ID, &doc.Name, &doc.OriginalFileName, &doc.FileType, &mime, &doc.FileSize,
 		&doc.ParseStatus, &doc.StrategyStatus, &doc.IndexStatus, &parseError,
-		&doc.KnowledgeBaseID, &baseName, &created,
+		&doc.KnowledgeBaseID, &baseName, &planID, &created,
 	)
 	if err != nil {
 		return document.DocumentDetailSource{}, err
@@ -43,6 +46,7 @@ func (s *DocumentStore) FindDocumentDetail(ctx context.Context, documentID int64
 	doc.MimeType = mime.String
 	doc.ParseErrorMsg = parseError.String
 	doc.KnowledgeBaseName = baseName.String
+	doc.CurrentPlanID = planID.Int64
 	if created.Valid {
 		doc.CreateTime = created.Time
 	}

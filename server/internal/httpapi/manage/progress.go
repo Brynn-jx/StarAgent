@@ -81,6 +81,19 @@ func QueryDocumentDetail(service *document.Service) http.HandlerFunc {
 	}
 }
 
+// QueryStrategyPlan 处理 POST /manage/document/strategy/plan/query。
+func QueryStrategyPlan(service *document.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request detailRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			httpapi.Write(w, httpapi.SystemError())
+			return
+		}
+		result, err := service.QueryStrategyPlan(r.Context(), int64(request.DocumentID))
+		writeQuery(w, result, err)
+	}
+}
+
 // QueryTaskLogs 处理 POST /manage/document/task/log/query。
 func QueryTaskLogs(service *document.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

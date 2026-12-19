@@ -947,6 +947,76 @@ def _parse_plain_text(content: bytes, parser_name: str = NATIVE_TEXT_PARSER_NAME
     return blocks
 
 
+class _HtmlBlockParser(HTMLParser):
+    _TITLE_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+    _TEXT_TAGS = {"p", "li", "blockquote", "pre", "td", "th", "div"}
+    _SKIP_TAGS = {"script", "style"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocks: list[tuple[str, str]] = []
+        self._skip_depth = 0
+        self._current_tag: str | None = None
+        self._buffer: list[str] = []
+        self._loose: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if tag == "br" and self._current_tag:
+            self._buffer.append("\n")
+            return
+        if tag in self._TITLE_TAGS or tag in self._TEXT_TAGS:
+            self._flush_loose()
+            self._flush_current()
+            self._current_tag = tag
+            self._buffer = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP_TAGS and self._skip_depth:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth:
+            return
+        if tag == self._current_tag:
+            self._flush_current()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth or not data:
+            return
+        if self._current_tag:
+            self._buffer.append(data)
+            return
+        if data.strip():
+            self._loose.append(data)
+
+    def close(self) -> None:
+        self._flush_current()
+        self._flush_loose()
+        super().close()
+
+    def _flush_current(self) -> None:
+        if not self._current_tag:
+            return
+        text = _cleanup_text("".join(self._buffer))
+        if text:
+            block_type = "TITLE" if self._current_tag in self._TITLE_TAGS else "TEXT"
+            self.blocks.append((block_type, text))
+        self._current_tag = None
+        self._buffer = []
+
+    def _flush_loose(self) -> None:
+        text = _cleanup_text("".join(self._loose))
+        if text:
+            self.blocks.append(("TEXT", text))
+        self._loose = []
+
+
 def _parse_html(content: bytes) -> list[DocumentBlock]:
     parser = _HtmlBlockParser()
     parser.feed(_decode_text(content))

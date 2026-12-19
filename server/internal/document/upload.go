@@ -111,6 +111,13 @@ type Repository interface {
 	CountTaskLogs(ctx context.Context, taskID int64) (int64, error)
 	ListTaskLogsPage(ctx context.Context, taskID int64, offset, limit int) ([]TaskLogRecord, error)
 	MarkDocumentParsed(ctx context.Context, documentID, taskID int64, textPath string, charCount, tokenCount int) error
+	MarkTaskStage(ctx context.Context, taskID int64, stage int) error
+	MarkTaskSucceeded(ctx context.Context, taskID int64, stage int, start time.Time) error
+	ReplaceParseBlocks(ctx context.Context, documentID, taskID int64, blocks []ParseBlock) error
+	SaveRecommendedPlan(ctx context.Context, plan StrategyPlan) error
+	FindStrategyDocument(ctx context.Context, documentID int64) (StrategyDocument, error)
+	FindStrategyPlan(ctx context.Context, planID int64) (StrategyPlanRecord, error)
+	ListStrategySteps(ctx context.Context, planID int64) ([]StrategyStepRecord, error)
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
@@ -219,7 +226,7 @@ func fileTypeOf(name string) (int, error) {
 	case ".pdf":
 		return 1, nil
 	case ".doc":
-		return 2, nil
+		return 0, &UploadError{Code: CodeUnsupportedType, Message: "DOC 解析未启用，请先转为 DOCX 后上传。"}
 	case ".docx":
 		return 3, nil
 	case ".txt":
