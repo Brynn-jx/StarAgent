@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	
+
 	"staragent/server/internal/knowledge"
 	"staragent/server/internal/platform/id"
 	"staragent/server/internal/platform/kafka"
 	"staragent/server/internal/platform/objectstore"
+	"staragent/server/internal/ragtools"
 )
 
 const (
@@ -73,8 +74,8 @@ type Task struct {
 
 // UploadResult 是上传成功后返回给前端的数据。
 type UploadResult struct {
-	DocumentID     int64  `json:"documentId"`
-	TaskID         int64  `json:"taskId"`
+	DocumentID     string `json:"documentId"`
+	TaskID         string `json:"taskId"`
 	DocumentName   string `json:"documentName"`
 	ParseStatus    int    `json:"parseStatus"`
 	StrategyStatus int    `json:"strategyStatus"`
@@ -91,9 +92,32 @@ func (e *UploadError) Error() string {
 	return e.Message
 }
 
-// Repository 保存上传产生的文档和任务。
-type Repository interface 	{
+// Repository 保存上传产生的文档和任务，并供解析流程读取和更新这些记录。
+type Repository interface {
 	SaveDocumentTaskLog(ctx context.Context, doc Document, task Task) error
+	FindDocument(ctx context.Context, documentID int64) (ParseDocument, error)
+	FindTask(ctx context.Context, taskID int64) (ParseTask, error)
+	MarkDocumentParsing(ctx context.Context, documentID int64) error
+	MarkTaskParsing(ctx context.Context, taskID int64, start time.Time) error
+	AppendTaskLog(ctx context.Context, entry TaskLog) error
+	MarkDocumentFailed(ctx context.Context, documentID int64, message string) error
+	MarkTaskFailed(ctx context.Context, taskID int64, stage int, start time.Time, message string) error
+	FindProgressDocument(ctx context.Context, documentID int64) (ProgressDocument, error)
+	FindDocumentDetail(ctx context.Context, documentID int64) (DocumentDetailSource, error)
+	FindProgressTask(ctx context.Context, taskID int64) (ProgressTask, error)
+	FindLatestParseTask(ctx context.Context, documentID int64) (ProgressTask, error)
+	FindLatestTask(ctx context.Context, documentID int64) (ProgressTask, error)
+	ListTaskLogs(ctx context.Context, taskID, sinceLogID int64, limit int) ([]TaskLogRecord, error)
+	CountTaskLogs(ctx context.Context, taskID int64) (int64, error)
+	ListTaskLogsPage(ctx context.Context, taskID int64, offset, limit int) ([]TaskLogRecord, error)
+	MarkDocumentParsed(ctx context.Context, documentID, taskID int64, textPath string, charCount, tokenCount int) error
+	MarkTaskStage(ctx context.Context, taskID int64, stage int) error
+	MarkTaskSucceeded(ctx context.Context, taskID int64, stage int, start time.Time) error
+	ReplaceParseBlocks(ctx context.Context, documentID, taskID int64, blocks []ParseBlock) error
+	SaveRecommendedPlan(ctx context.Context, plan StrategyPlan) error
+	FindStrategyDocument(ctx context.Context, documentID int64) (StrategyDocument, error)
+	FindStrategyPlan(ctx context.Context, planID int64) (StrategyPlanRecord, error)
+	ListStrategySteps(ctx context.Context, planID int64) ([]StrategyStepRecord, error)
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
@@ -101,13 +125,14 @@ type Service struct {
 	IDs       *id.Generator       // 生成文档 ID 和任务 ID。
 	Knowledge *knowledge.Catalog  // 确认知识库存在且可用。
 	Objects   *objectstore.Client // 保存原始文件。
-	Records   Repository         // 保存文档和任务。
+	Records   Repository          // 保存文档和任务，并在解析时更新它们。
 	Queue     *kafka.Publisher    // 事务提交后投递解析消息。
+	Parser    *ragtools.Client    // 把原始文件交给 Python 解析服务。
 }
 
-// New 组装上传所需的依赖。
-func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher) *Service {
-	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue}
+// New 组装上传和解析所需的依赖。
+func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher, parser *ragtools.Client) *Service {
+	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue, Parser: parser}
 }
 
 // Upload 校验文件，保存原件和记录，并在提交后投递解析任务。
@@ -175,8 +200,8 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	}
 
 	return UploadResult{
-		DocumentID:     doc.ID,
-		TaskID:         task.ID,
+		DocumentID:     strconv.FormatInt(doc.ID, 10),
+		TaskID:         strconv.FormatInt(task.ID, 10),
 		DocumentName:   doc.Name,
 		ParseStatus:    doc.ParseStatus,
 		StrategyStatus: doc.StrategyStatus,
@@ -201,7 +226,7 @@ func fileTypeOf(name string) (int, error) {
 	case ".pdf":
 		return 1, nil
 	case ".doc":
-		return 2, nil
+		return 0, &UploadError{Code: CodeUnsupportedType, Message: "DOC 解析未启用，请先转为 DOCX 后上传。"}
 	case ".docx":
 		return 3, nil
 	case ".txt":

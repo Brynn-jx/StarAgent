@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"io"
+	"strconv"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -18,13 +20,13 @@ import (
 
 // Config 是 MinIO 连接和文档对象的位置。
 type Config struct {
-	Endpoint            string  `yaml:"endpoint"` // MinIO 地址，本地默认是 http://127.0.0.1:9000。
-	AccessKey           string  `yaml:"accessKey"` // 访问账号。
-	SecretKey           string  `yaml:"secretKey"` // 访问密码。
-	BucketName          string  `yaml:"bucket_name"` // 文档桶；不存在时应自动创建。
-	ObjectPrefix        string  `yaml:"object_prefix"` // 原始文件前缀，使用 rag/document。
-	ParsedTextPrefix    string  `yaml:"parsed_text_prefix"` // 解析纯文本前缀，使用 rag/parsed-text。
-	ParseArtifactPrefix string  `yaml:"parse_artifact_prefix"` // 解析产物前缀，使用 rag/parse-artifact。
+	Endpoint            string `yaml:"endpoint"`              // MinIO 地址，本地默认是 http://127.0.0.1:9000。
+	AccessKey           string `yaml:"accessKey"`             // 访问账号。
+	SecretKey           string `yaml:"secretKey"`             // 访问密码。
+	BucketName          string `yaml:"bucket_name"`           // 文档桶；不存在时应自动创建。
+	ObjectPrefix        string `yaml:"object_prefix"`         // 原始文件前缀，使用 rag/document。
+	ParseTextPrefix     string `yaml:"parse_text_prefix"`     // 解析纯文本前缀，使用 rag/parsed-text。
+	ParseArtifactPrefix string `yaml:"parse_artifact_prefix"` // 解析产物前缀，使用 rag/parse-artifact。
 }
 
 // StoredObject 是原始文件保存后的定位信息。
@@ -35,11 +37,11 @@ type StoredObject struct {
 }
 
 // Client 保存和读取文档对象。
-type Client struct{
-	client *minio.Client
-	cfg Config
+type Client struct {
+	client  *minio.Client
+	cfg     Config
 	baseURL string // 规划化的对象存储地址，用于生成对象访问地址。
-	
+
 	bucketOnce sync.Once
 	bucketErr  error
 }
@@ -180,6 +182,22 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// DownloadOriginal 按对象键下载原始文件的全部字节。
+func (c *Client) DownloadOriginal(ctx context.Context, objectName string) ([]byte, error) {
+	// objectName 为空时返回错误。
+	// 用 c.cfg.BucketName 和 objectName 调用 c.client.GetObject，读完后关闭。
+	obj, err := c.client.GetObject(ctx, c.cfg.BucketName, objectName, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer obj.Close()
+	body, err := io.ReadAll(obj)
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
 // RemoveOriginal 删除原始文件。
 func (c *Client) RemoveOriginal(ctx context.Context, stored StoredObject) error {
 	if strings.TrimSpace(stored.BucketName) == "" || strings.TrimSpace(stored.ObjectName) == "" {
@@ -190,4 +208,27 @@ func (c *Client) RemoveOriginal(ctx context.Context, stored StoredObject) error 
 		return fmt.Errorf("objectstore: 删除对象 %q 失败: %w", stored.ObjectName, err)
 	}
 	return nil
+}
+
+// UploadParsedText 把解析纯文本保存到 <ParseTextPrefix>/<documentID>.txt。
+func (c *Client) UploadParsedText(ctx context.Context, documentID int64, text string) (string, error) {
+	if documentID <= 0 {
+		return "", fmt.Errorf("objectstore: documentID 非法: %d", documentID)
+	}
+	if err := c.ensureBucket(ctx); err != nil {
+		return "", err
+	}
+	prefix := strings.Trim(c.cfg.ParseTextPrefix, "/")
+	if prefix == "" {
+		prefix = "rag/parsed-text"
+	}
+	objectName := prefix + "/" + strconv.FormatInt(documentID, 10) + ".txt"
+	body := []byte(text)
+	_, err := c.client.PutObject(ctx, c.cfg.BucketName, objectName, bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{
+		ContentType: "text/plain; charset=utf-8",
+	})
+	if err != nil {
+		return "", fmt.Errorf("objectstore: 上传解析文本 %q 失败: %w", objectName, err)
+	}
+	return objectName, nil
 }

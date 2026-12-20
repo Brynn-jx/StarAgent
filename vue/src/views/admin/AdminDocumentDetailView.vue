@@ -1993,7 +1993,11 @@ async function loadTaskLogs() {
 }
 
 async function loadBuildTaskLogs() {
-  await loadBuildProgress({ resetLogs: true })
+  try {
+    await loadBuildProgress({ resetLogs: true })
+  } catch (error) {
+    console.error('读取构建进度失败', error)
+  }
 }
 
 async function loadBuildProgress(options = {}) {

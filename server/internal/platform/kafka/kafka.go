@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"crypto/tls"
 
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
@@ -18,6 +18,7 @@ import (
 type Config struct {
 	Brokers  []string `yaml:"brokers"`
 	Topic    string   `yaml:"topic"`
+	GroupID  string   `yaml:"groupId"`
 	Username string   `yaml:"username"`
 	Password string   `yaml:"password"`
 }
