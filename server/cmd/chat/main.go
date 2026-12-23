@@ -17,6 +17,7 @@ import (
 	httpauth "staragent/server/internal/httpapi/auth"
 	"staragent/server/internal/httpapi/manage"
 	"staragent/server/internal/knowledge"
+	"staragent/server/internal/modelclient"
 	"staragent/server/internal/platform/id"
 	"staragent/server/internal/platform/kafka"
 	appmysql "staragent/server/internal/platform/mysql"
@@ -40,6 +41,7 @@ type fileConfig struct {
 	Kafka       kafka.Config       `yaml:"kafka"`
 	ObjectStore objectstore.Config `yaml:"objectstore"`
 	RagTools    ragtools.Config    `yaml:"ragtools"`
+	Model       modelclient.Config `yaml:"model"`
 	AdminAuth   auth.Config        `yaml:"adminAuth"`
 }
 
@@ -84,7 +86,8 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	uploadService := document.New(ids, catalog, objects, records, queue, parser)
+	models := modelclient.New(cfg.Model)
+	uploadService := document.New(ids, catalog, objects, records, queue, parser, models.Available())
 	go func() {
 		if err := consumer.Run(context.Background(), uploadService.HandleParseRoute); err != nil {
 			log.Printf("解析消费者退出: %v", err)
@@ -97,6 +100,8 @@ func serve() error {
 	http.HandleFunc("/manage/document/task/log/query", manage.QueryTaskLogs(uploadService))
 	http.HandleFunc("/manage/document/strategy/plan/query", manage.QueryStrategyPlan(uploadService))
 	http.HandleFunc("/manage/document/strategy/confirm", manage.ConfirmStrategy(uploadService))
+	http.HandleFunc("/manage/document/strategy/recommend", manage.Rerecommend(uploadService))
+	http.HandleFunc("/manage/document/parse/retry", manage.Reparse(uploadService))
 	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
 	return http.ListenAndServe(cfg.Server.Addr, nil)
 }

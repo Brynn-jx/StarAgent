@@ -120,21 +120,25 @@ type Repository interface {
 	ListStrategySteps(ctx context.Context, planID int64) ([]StrategyStepRecord, error)
 	ConfirmExistingPlan(ctx context.Context, write ConfirmPlanWrite) error
 	SaveAdjustedPlan(ctx context.Context, write AdjustedPlanWrite) error
+	FindRecommendDocument(ctx context.Context, documentID int64) (RecommendDocument, error)
+	ListParseBlocks(ctx context.Context, documentID, taskID int64) ([]ParseBlock, error)
+	CreateParseRetry(ctx context.Context, documentID int64, task Task) error
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
 type Service struct {
-	IDs       *id.Generator       // 生成文档 ID 和任务 ID。
-	Knowledge *knowledge.Catalog  // 确认知识库存在且可用。
-	Objects   *objectstore.Client // 保存原始文件。
-	Records   Repository          // 保存文档和任务，并在解析时更新它们。
-	Queue     *kafka.Publisher    // 事务提交后投递解析消息。
-	Parser    *ragtools.Client    // 把原始文件交给 Python 解析服务。
+	IDs          *id.Generator       // 生成文档 ID 和任务 ID。
+	Knowledge    *knowledge.Catalog  // 确认知识库存在且可用。
+	Objects      *objectstore.Client // 保存原始文件。
+	Records      Repository          // 保存文档和任务，并在解析时更新它们。
+	Queue        *kafka.Publisher    // 事务提交后投递解析消息。
+	Parser       *ragtools.Client    // 把原始文件交给 Python 解析服务。
+	LLMAvailable bool                // 切块模型已配置时，推荐策略可以使用大模型智能切块。
 }
 
 // New 组装上传和解析所需的依赖。
-func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher, parser *ragtools.Client) *Service {
-	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue, Parser: parser}
+func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher, parser *ragtools.Client, llmAvailable bool) *Service {
+	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue, Parser: parser, LLMAvailable: llmAvailable}
 }
 
 // Upload 校验文件，保存原件和记录，并在提交后投递解析任务。

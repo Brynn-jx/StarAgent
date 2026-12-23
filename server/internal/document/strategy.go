@@ -14,6 +14,7 @@ const (
 	strategyTypeStructure = 1
 	strategyTypeRecursive = 2
 	strategyTypeSemantic  = 3
+	strategyTypeLLM       = 4
 
 	strategyRolePrimary       = 1
 	strategyRoleOptimize      = 2
@@ -28,10 +29,11 @@ const (
 	pipelineParent = "PARENT"
 	pipelineChild  = "CHILD"
 
-	childRecursiveMaxChars = 800
-	childSemanticMinChars  = 240
-	structureLevelMedium   = 2
-	contentQualityMedium   = 2
+	childRecursiveMaxChars  = 800
+	childSemanticMinChars   = 240
+	parentRecursiveMaxChars = 2200
+	stableHeadingCount      = 2
+	fileTypeXLSX            = 7
 )
 
 // StrategyPlan 是一次系统推荐要写入的方案。
@@ -207,28 +209,45 @@ func (s *Service) QueryStrategyPlan(ctx context.Context, documentID int64) (Stra
 	return result, nil
 }
 
-func recommendStrategy(fileType int, result ragtools.ParseResult) strategyDraft {
-	parentTypes := []int{strategyTypeRecursive}
-	parentReasons := map[int]string{
-		strategyTypeRecursive: "未识别出稳定结构时，父块先使用较大粒度的递归分块作为稳定回答单元。",
-	}
-	reasons := []string{"父块流水线未命中明显结构信号，默认使用较大粒度递归分块作为回答单元。"}
-	if shouldUseStructure(fileType, result) {
-		parentTypes = []int{strategyTypeStructure}
-		parentReasons = map[int]string{
-			strategyTypeStructure: "检测到文档具有较明显的标题或章节结构，父块优先保留天然章节边界。",
+func recommendStrategy(fileType int, result ragtools.ParseResult, llmAvailable bool) strategyDraft {
+	goodQuality := qualityGood(result)
+	parentTypes := make([]int, 0, 2)
+	parentReasons := map[int]string{}
+	reasons := make([]string, 0, 4)
+
+	switch {
+	case hasStableStructure(fileType, result):
+		parentTypes = append(parentTypes, strategyTypeStructure)
+		parentReasons[strategyTypeStructure] = "检测到文档具有较明显的标题或章节结构，父块优先保留天然章节边界。"
+		reasons = append(reasons, "父块流水线优先采用基于文档结构切块，保留回答阶段需要的大语义单元。")
+		if shouldUseParentRecursive(result) {
+			parentTypes = append(parentTypes, strategyTypeRecursive)
+			parentReasons[strategyTypeRecursive] = "文档较长或存在超长段落，结构切块后继续用父块递归分块控制长度。"
+			reasons = append(reasons, "父块流水线追加递归分块，用于控制回答单元长度。")
 		}
-		reasons = []string{"父块流水线优先采用基于文档结构切块，保留回答阶段需要的大语义单元。"}
+	case !goodQuality && llmAvailable:
+		parentTypes = append(parentTypes, strategyTypeLLM, strategyTypeRecursive)
+		parentReasons[strategyTypeLLM] = "文档缺少稳定结构且内容质量偏低，父块先使用大模型智能切块寻找大语义边界。"
+		parentReasons[strategyTypeRecursive] = "大模型切块后继续用父块递归分块，保证回答单元不超过长度上限。"
+		reasons = append(reasons, "父块流水线采用大模型智能切块，并追加递归分块控制长度。")
+	default:
+		parentTypes = append(parentTypes, strategyTypeRecursive)
+		parentReasons[strategyTypeRecursive] = "未识别出稳定结构时，父块先使用较大粒度的递归分块作为稳定回答单元。"
+		reasons = append(reasons, "父块流水线未命中明显结构信号，默认使用较大粒度递归分块作为回答单元。")
 	}
 
 	childTypes := make([]int, 0, 2)
 	childReasons := map[int]string{}
-	if shouldUseSemantic(result) {
+	if !goodQuality && llmAvailable {
+		childTypes = append(childTypes, strategyTypeLLM)
+		childReasons[strategyTypeLLM] = "正文质量不好，子块先使用大模型智能切块处理乱码或段落粘连文本。"
+		reasons = append(reasons, "子块流水线采用大模型智能切块，处理质量不好的正文。")
+	} else if shouldUseSemantic(result) {
 		childTypes = append(childTypes, strategyTypeSemantic)
 		childReasons[strategyTypeSemantic] = "文本主题边界相对明确，子块先使用语义分块优化召回边界。"
 		reasons = append(reasons, "子块流水线优先采用语义分块，优化召回边界和主题完整性。")
 	}
-	if shouldUseRecursive(result) || len(childTypes) == 0 {
+	if shouldUseRecursive(result) || containsStrategyType(childTypes, strategyTypeLLM) || len(childTypes) == 0 {
 		childTypes = append(childTypes, strategyTypeRecursive)
 		childReasons[strategyTypeRecursive] = "文档整体较长、存在超长段落，或需要在增强切块后追加长度控制步骤。"
 		reasons = append(reasons, "子块流水线追加递归分块，用于控制召回单元长度。")
@@ -243,12 +262,15 @@ func recommendStrategy(fileType int, result ragtools.ParseResult) strategyDraft 
 	}
 }
 
-func shouldUseStructure(fileType int, result ragtools.ParseResult) bool {
-	if fileType == 7 {
+func hasStableStructure(fileType int, result ragtools.ParseResult) bool {
+	if fileType == fileTypeXLSX {
 		return true
 	}
-	suitable := fileType == 1 || fileType == 3 || fileType == 5 || fileType == 6 || fileType == 7
-	return suitable && (result.StructureLevel >= structureLevelMedium || result.HeadingCount >= 2)
+	return result.HeadingCount >= stableHeadingCount
+}
+
+func shouldUseParentRecursive(result ragtools.ParseResult) bool {
+	return result.CharCount >= parentRecursiveMaxChars || result.MaxParagraphLength >= parentRecursiveMaxChars
 }
 
 func shouldUseRecursive(result ragtools.ParseResult) bool {
@@ -256,7 +278,48 @@ func shouldUseRecursive(result ragtools.ParseResult) bool {
 }
 
 func shouldUseSemantic(result ragtools.ParseResult) bool {
-	return result.CharCount >= childSemanticMinChars && result.ParagraphCount >= 3 && result.ContentQualityLevel >= contentQualityMedium
+	return qualityGood(result) && result.CharCount >= childSemanticMinChars && result.ParagraphCount >= 3
+}
+
+func qualityGood(result ragtools.ParseResult) bool {
+	text := strings.TrimSpace(result.ParsedText)
+	if text == "" {
+		return false
+	}
+	if replacementRatio(text) > 0.02 {
+		return false
+	}
+	if result.CharCount >= childRecursiveMaxChars && result.ParagraphCount <= 1 {
+		return false
+	}
+	return true
+}
+
+func replacementRatio(text string) float64 {
+	if text == "" {
+		return 0
+	}
+	total := 0
+	broken := 0
+	for _, current := range text {
+		total++
+		if current == '\uFFFD' {
+			broken++
+		}
+	}
+	if total == 0 {
+		return 0
+	}
+	return float64(broken) / float64(total)
+}
+
+func containsStrategyType(types []int, strategyType int) bool {
+	for _, current := range types {
+		if current == strategyType {
+			return true
+		}
+	}
+	return false
 }
 
 func draftSteps(pipeline string, types []int, reasons map[int]string) []StrategyStep {
@@ -347,7 +410,7 @@ func strategyTypeName(code int) string {
 		return "递归分块"
 	case strategyTypeSemantic:
 		return "语义分块"
-	case 4:
+	case strategyTypeLLM:
 		return "大模型智能切块"
 	default:
 		return ""

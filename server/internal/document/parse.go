@@ -221,7 +221,7 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, err)
 	}
 
-	draft := recommendStrategy(doc.FileType, result)
+	draft := recommendStrategy(doc.FileType, result, s.LLMAvailable)
 	planID, err := s.IDs.Next()
 	if err != nil {
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, err)

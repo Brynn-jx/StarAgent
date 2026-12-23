@@ -171,7 +171,11 @@
           <span>文档接入</span><span>/</span><strong class="text-foreground">文档工作台</strong>
         </div>
       </div>
-      <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="loading" @click="loadAll">{{ loading ? '刷新中...' : '刷新详情' }}</Button>
+      <div class="flex flex-wrap justify-end gap-2">
+        <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="!canRerecommend" :loading="rerecommendLoading" loading-text="推荐中" @click="submitRerecommend">重新推荐</Button>
+        <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="!canReparse" :loading="reparseLoading" loading-text="提交中" @click="submitReparse">重新解析</Button>
+        <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="loading" @click="loadAll">{{ loading ? '刷新中...' : '刷新详情' }}</Button>
+      </div>
     </div>
 
     <div v-if="pageNotice.message" class="rounded-md px-4 py-3 text-sm font-medium" :class="noticeClass(pageNotice.type)">{{ pageNotice.message }}</div>
@@ -677,6 +681,8 @@ const ARTIFACT_PREVIEW_LIMIT = 12000
 const strategyLibrary = STRATEGY_LIBRARY
 const strategyPipelineLibrary = STRATEGY_PIPELINE_LIBRARY
 const confirmSubmissionGuard = createSubmissionGuard()
+const rerecommendLoading = ref(false)
+const reparseLoading = ref(false)
 const buildSubmissionGuard = createSubmissionGuard()
 
 const BUILD_STAGE_LIBRARY = [
@@ -908,6 +914,22 @@ const hasBuildInFlightStatus = computed(() => {
 const hasActiveParseRouteTask = computed(() => {
   return hasCode(documentDetail.value?.latestTaskType, 1)
     && ['1', '2'].includes(normalizeCode(documentDetail.value?.latestTaskStatus))
+})
+const canReparse = computed(() => {
+  return Boolean(documentDetail.value)
+    && !loading.value
+    && !reparseLoading.value
+    && !hasActiveParseRouteTask.value
+    && !hasBuildInFlightStatus.value
+    && !hasCode(documentDetail.value?.parseStatus, 2)
+})
+const canRerecommend = computed(() => {
+  return Boolean(documentDetail.value)
+    && !loading.value
+    && !rerecommendLoading.value
+    && hasCode(documentDetail.value?.parseStatus, 3)
+    && !hasActiveParseRouteTask.value
+    && !hasBuildInFlightStatus.value
 })
 const shouldShowParseRouteProgressEntry = computed(() => {
   return hasActiveParseRouteTask.value
@@ -1926,7 +1948,13 @@ function getPipelineStepRows(pipelineKey) {
 // grid — a selected strategy lives in the chain above, never twice.
 function getPaletteStrategies(pipelineKey) {
   const selected = getSelectedStrategyTypes(pipelineKey)
-  return strategyLibrary.filter((item) => !selected.includes(normalizeCode(item.type)))
+  return strategyLibrary.filter((item) => {
+    const type = normalizeCode(item.type)
+    if (pipelineKey === 'child' && type === '1') {
+      return false
+    }
+    return !selected.includes(type)
+  })
 }
 
 // Whether the current chain already equals the system recommendation (hide restore when identical).
@@ -2307,6 +2335,52 @@ async function submitConfirmStrategy() {
       confirmLoading.value = false
     }
   })
+}
+
+async function submitRerecommend() {
+  if (!canRerecommend.value) {
+    showNotice('当前文档还不能重新推荐。', 'danger')
+    return
+  }
+  rerecommendLoading.value = true
+  clearNotice()
+  try {
+    await manageApi.recommendStrategy({
+      documentId: documentId.value,
+      operatorId: OPERATOR_ID
+    })
+    showNotice('已按当前规则重新生成推荐策略，请确认后再构建索引。', 'success')
+    await loadAll()
+    activeWorkbenchSection.value = 'strategy'
+  } catch (error) {
+    console.error('重新推荐失败', error)
+    showNotice(normalizeError(error, '重新推荐失败'), 'danger')
+  } finally {
+    rerecommendLoading.value = false
+  }
+}
+
+async function submitReparse() {
+  if (!canReparse.value) {
+    showNotice('当前文档还不能重新解析。', 'danger')
+    return
+  }
+  reparseLoading.value = true
+  clearNotice()
+  try {
+    const result = await manageApi.retryDocumentParse({
+      documentId: documentId.value,
+      operatorId: OPERATOR_ID
+    })
+    showNotice('已重新提交解析任务。', 'success')
+    await loadAll()
+    openParseRouteDialog(result?.taskId || '')
+  } catch (error) {
+    console.error('重新解析失败', error)
+    showNotice(normalizeError(error, '重新解析失败'), 'danger')
+  } finally {
+    reparseLoading.value = false
+  }
 }
 
 async function submitBuildIndex() {

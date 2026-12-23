@@ -454,9 +454,9 @@ func recordsToSteps(records []StrategyStepRecord) []StrategyStep {
 	return steps
 }
 
-// knownStrategyType 判断策略类型是否是当前支持的 1 结构切块、2 递归分块、3 语义分块。
+// knownStrategyType 判断策略类型是否是当前支持的 1 结构切块、2 递归分块、3 语义分块、4 大模型智能切块。
 func knownStrategyType(strategyType int) bool {
-	return strategyType == strategyTypeStructure || strategyType == strategyTypeRecursive || strategyType == strategyTypeSemantic
+	return strategyType == strategyTypeStructure || strategyType == strategyTypeRecursive || strategyType == strategyTypeSemantic || strategyType == strategyTypeLLM
 }
 
 // confirmStepOrder 给步骤排序用。没有有效 stepNo 的步骤排到最后。
