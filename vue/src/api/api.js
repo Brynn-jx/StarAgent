@@ -577,6 +577,20 @@ export const manageApi = {
     })
   },
 
+  recommendStrategy(payload) {
+    return requestApiEnvelope('/manage/document/strategy/recommend', {
+      method: 'POST',
+      body: stringifyManageValue(payload)
+    })
+  },
+
+  retryDocumentParse(payload) {
+    return requestApiEnvelope('/manage/document/parse/retry', {
+      method: 'POST',
+      body: stringifyManageValue(payload)
+    })
+  },
+
   buildIndex(payload) {
     return requestApiEnvelope('/manage/document/index/build', {
       method: 'POST',

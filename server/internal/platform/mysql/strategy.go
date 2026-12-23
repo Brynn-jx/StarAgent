@@ -64,6 +64,22 @@ func (s *DocumentStore) SaveRecommendedPlan(ctx context.Context, plan document.S
 	}
 	defer tx.Rollback()
 
+	var currentPlanID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT current_plan_id
+		FROM nexus_agent_document
+		WHERE id = ? AND status = 1`, plan.DocumentID).Scan(&currentPlanID); err != nil {
+		return err
+	}
+	if currentPlanID.Valid && currentPlanID.Int64 > 0 && currentPlanID.Int64 != plan.ID {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE nexus_agent_document_strategy_plan
+			SET plan_status = 4, edit_time = NOW()
+			WHERE id = ? AND status = 1`, currentPlanID.Int64); err != nil {
+			return err
+		}
+	}
+
 	var version int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(plan_version), 0) + 1
@@ -101,6 +117,7 @@ func (s *DocumentStore) SaveRecommendedPlan(ctx context.Context, plan document.S
 	_, err = tx.ExecContext(ctx, `
 		UPDATE nexus_agent_document
 		SET strategy_status = 2,
+			index_status = 1,
 			current_plan_id = ?,
 			structure_level = ?,
 			content_quality_level = ?,
