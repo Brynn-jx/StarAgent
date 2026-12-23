@@ -113,6 +113,8 @@ func (s *DocumentStore) SaveRecommendedPlan(ctx context.Context, plan document.S
 	return tx.Commit()
 }
 
+// FindStrategyDocument 读取确认策略和方案查询需要的文档字段。
+// 这里会拿到解析状态、策略状态和当前方案 ID。
 func (s *DocumentStore) FindStrategyDocument(ctx context.Context, documentID int64) (document.StrategyDocument, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, document_name, parse_status, strategy_status, index_status, parse_error_msg, current_plan_id
@@ -129,6 +131,8 @@ func (s *DocumentStore) FindStrategyDocument(ctx context.Context, documentID int
 	return doc, nil
 }
 
+// FindStrategyPlan 按方案 ID 读取方案表中的一行。
+// 确认策略时用它核对基础方案，保存新方案后再用它读出版本号。
 func (s *DocumentStore) FindStrategyPlan(ctx context.Context, planID int64) (document.StrategyPlanRecord, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, document_id, plan_version, plan_source, plan_status, strategy_snapshot, recommend_reason, status
@@ -144,6 +148,8 @@ func (s *DocumentStore) FindStrategyPlan(ctx context.Context, planID int64) (doc
 	return plan, nil
 }
 
+// ListStrategySteps 读取某份方案下全部有效步骤。
+// 确认策略时用它比较原推荐步骤和用户最终选择。
 func (s *DocumentStore) ListStrategySteps(ctx context.Context, planID int64) ([]document.StrategyStepRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, plan_id, pipeline_type, step_no, strategy_type, strategy_role, source_type, execute_status, recommend_reason

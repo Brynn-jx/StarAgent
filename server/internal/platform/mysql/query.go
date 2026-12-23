@@ -71,6 +71,8 @@ func (s *DocumentStore) FindLatestTask(ctx context.Context, documentID int64) (d
 	return scanProgressTask(row)
 }
 
+// FindLatestParseTask 读取这篇文档最新的一条解析任务。
+// 确认策略后，要靠它找到任务，再把阶段改成策略确认并写日志。
 func (s *DocumentStore) FindLatestParseTask(ctx context.Context, documentID int64) (document.ProgressTask, error) {
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, document_id, task_type, task_status, current_stage, error_msg
