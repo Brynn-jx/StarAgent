@@ -106,6 +106,7 @@ type TaskLog struct {
 	EventType    int
 	LogLevel     int
 	OperatorType int
+	OperatorID   int64
 	Content      string
 	DetailJSON   string
 }

@@ -96,6 +96,7 @@ func serve() error {
 	http.HandleFunc("/manage/document/parse-route/progress/query", manage.QueryParseProgress(uploadService))
 	http.HandleFunc("/manage/document/task/log/query", manage.QueryTaskLogs(uploadService))
 	http.HandleFunc("/manage/document/strategy/plan/query", manage.QueryStrategyPlan(uploadService))
+	http.HandleFunc("/manage/document/strategy/confirm", manage.ConfirmStrategy(uploadService))
 	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
 	return http.ListenAndServe(cfg.Server.Addr, nil)
 }

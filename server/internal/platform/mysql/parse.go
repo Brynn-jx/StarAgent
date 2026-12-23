@@ -79,10 +79,14 @@ func (s *DocumentStore) AppendTaskLog(ctx context.Context, entry document.TaskLo
 	if err != nil {
 		return err
 	}
+	var operatorID any
+	if entry.OperatorID > 0 {
+		operatorID = entry.OperatorID
+	}
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO nexus_agent_document_task_log (id, task_id, document_id, stage_type, event_type, log_level, operator_type, content, detail_json, status, create_time, edit_time)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW(), NOW())`,
-		logID, entry.TaskID, entry.DocumentID, entry.StageType, entry.EventType, entry.LogLevel, entry.OperatorType, entry.Content, entry.DetailJSON)
+		`INSERT INTO nexus_agent_document_task_log (id, task_id, document_id, stage_type, event_type, log_level, operator_type, operator_id, content, detail_json, status, create_time, edit_time)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW(), NOW())`,
+		logID, entry.TaskID, entry.DocumentID, entry.StageType, entry.EventType, entry.LogLevel, entry.OperatorType, operatorID, entry.Content, entry.DetailJSON)
 	return err
 }
 
@@ -124,7 +128,8 @@ func (s *DocumentStore) MarkTaskFailed(ctx context.Context, taskID int64, stage 
 	return err
 }
 
-// MarkTaskStage 只更新任务当前阶段，解析完成后进入策略推荐。
+// MarkTaskStage 只更新任务当前阶段。
+// 解析完成后会进入策略推荐；用户确认策略后会进入策略确认。
 func (s *DocumentStore) MarkTaskStage(ctx context.Context, taskID int64, stage int) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE nexus_agent_document_task SET current_stage=?, edit_time=NOW() WHERE id=?`, stage, taskID)

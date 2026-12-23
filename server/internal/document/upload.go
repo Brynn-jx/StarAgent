@@ -118,6 +118,8 @@ type Repository interface {
 	FindStrategyDocument(ctx context.Context, documentID int64) (StrategyDocument, error)
 	FindStrategyPlan(ctx context.Context, planID int64) (StrategyPlanRecord, error)
 	ListStrategySteps(ctx context.Context, planID int64) ([]StrategyStepRecord, error)
+	ConfirmExistingPlan(ctx context.Context, write ConfirmPlanWrite) error
+	SaveAdjustedPlan(ctx context.Context, write AdjustedPlanWrite) error
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
