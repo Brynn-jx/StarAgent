@@ -28,7 +28,8 @@ func (s *DocumentStore) FindDocumentDetail(ctx context.Context, documentID int64
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, document_name, original_file_name, file_type, mime_type, file_size,
 			parse_status, strategy_status, index_status, parse_error_msg,
-			knowledge_base_id, knowledge_base_name, current_plan_id, create_time
+			knowledge_base_id, knowledge_base_name, current_plan_id, create_time,COALESCE(last_index_task_id,0),
+ (SELECT COALESCE(MAX(revision_no),0) FROM nexus_agent_document_revision r WHERE r.document_id=nexus_agent_document.id)
 		FROM nexus_agent_document
 		WHERE id = ? AND status = 1`, documentID)
 	var doc document.DocumentDetailSource
@@ -38,7 +39,7 @@ func (s *DocumentStore) FindDocumentDetail(ctx context.Context, documentID int64
 	err := row.Scan(
 		&doc.ID, &doc.Name, &doc.OriginalFileName, &doc.FileType, &mime, &doc.FileSize,
 		&doc.ParseStatus, &doc.StrategyStatus, &doc.IndexStatus, &parseError,
-		&doc.KnowledgeBaseID, &baseName, &planID, &created,
+		&doc.KnowledgeBaseID, &baseName, &planID, &created, &doc.LastIndexTaskID, &doc.Revision,
 	)
 	if err != nil {
 		return document.DocumentDetailSource{}, err
@@ -148,4 +149,32 @@ func scanTaskLogs(rows *sql.Rows) ([]document.TaskLogRecord, error) {
 		logs = append(logs, log)
 	}
 	return logs, rows.Err()
+}
+
+func (s *DocumentStore) ListDocuments(ctx context.Context, keyword string, offset, limit int) ([]document.DocumentDetailResult, int64, error) {
+	const filter = ` FROM nexus_agent_document d WHERE d.status=1 AND
+ (?='' OR LOCATE(?,d.document_name)>0 OR LOCATE(?,d.original_file_name)>0)`
+	var total int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*)"+filter, keyword, keyword, keyword).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT d.id,d.document_name,d.original_file_name,d.file_type,COALESCE(d.file_size,0),
+ d.knowledge_base_id,COALESCE(d.knowledge_base_name,''),d.parse_status,d.strategy_status,d.index_status,
+ COALESCE(DATE_FORMAT(d.edit_time,'%Y-%m-%d %H:%i:%s'),''),
+ COALESCE((SELECT task_status FROM nexus_agent_document_task WHERE document_id=d.id AND status=1 ORDER BY id DESC LIMIT 1),0)`+
+		filter+" ORDER BY d.edit_time DESC,d.id DESC LIMIT ? OFFSET ?", keyword, keyword, keyword, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []document.DocumentDetailResult{}
+	for rows.Next() {
+		var r document.DocumentDetailResult
+		if err = rows.Scan(&r.DocumentID, &r.DocumentName, &r.OriginalFileName, &r.FileType, &r.FileSize, &r.KnowledgeBaseID, &r.KnowledgeBaseName,
+			&r.ParseStatus, &r.StrategyStatus, &r.IndexStatus, &r.EditTime, &r.LatestTaskStatus); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
 }

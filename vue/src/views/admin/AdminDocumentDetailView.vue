@@ -65,7 +65,7 @@
             <pre class="overflow-auto whitespace-pre-wrap break-words text-compact text-foreground">{{ chunkDetail.chunk.chunkText }}</pre>
           </div>
           <div v-if="chunkDetail.parentBlock" class="pipeline-tone-parent mb-4 rounded-lg border p-4" style="background: var(--pl-bg); border-color: var(--pl-border)">
-            <div class="mb-2 flex items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="rounded px-2 py-0.5 text-micro font-bold text-white" style="background: var(--pl-solid)">Parent Context</span><h4 class="text-sm font-semibold text-foreground">所属父块 P#{{ chunkDetail.parentBlock.parentBlockNo || '-' }}</h4></div><span class="text-xs text-muted-foreground">子块范围 C#{{ chunkDetail.parentBlock.start子块No || '-' }} - C#{{ chunkDetail.parentBlock.end子块No || '-' }}</span></div>
+            <div class="mb-2 flex items-center justify-between gap-2"><div class="flex items-center gap-2"><span class="rounded px-2 py-0.5 text-micro font-bold text-white" style="background: var(--pl-solid)">Parent Context</span><h4 class="text-sm font-semibold text-foreground">所属父块 P#{{ chunkDetail.parentBlock.parentBlockNo || '-' }}</h4></div><span class="text-xs text-muted-foreground">子块范围 C#{{ chunkDetail.parentBlock.startChunkNo || '-' }} - C#{{ chunkDetail.parentBlock.endChunkNo || '-' }}</span></div>
             <div class="mb-2 flex flex-wrap gap-3 text-xs text-muted-foreground"><span>章节：{{ chunkDetail.parentBlock.sectionPath || '未识别章节' }}</span><span>字符：{{ formatCount(chunkDetail.parentBlock.charCount) }}</span><span>Token：{{ formatCount(chunkDetail.parentBlock.tokenCount) }}</span></div>
             <pre class="overflow-auto whitespace-pre-wrap break-words text-compact text-foreground">{{ chunkDetail.parentBlock.parentText }}</pre>
           </div>
@@ -172,6 +172,11 @@
         </div>
       </div>
       <div class="flex flex-wrap justify-end gap-2">
+        <label v-if="documentDetail?.lastIndexTaskId" class="flex items-center gap-2 text-sm">
+          <input v-model="autoBuild" type="checkbox" :disabled="revisionBusy" /> 沿用线上策略自动发布
+        </label>
+        <input ref="revisionInput" type="file" hidden accept=".pdf,.docx,.txt,.md,.htm,.html,.xlsx" @change="uploadRevision" />
+        <Button class="rounded-md" size="lg" type="button" :disabled="!canReparse || revisionBusy" @click="revisionInput?.click()">上传新版本</Button>
         <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="!canRerecommend" :loading="rerecommendLoading" loading-text="推荐中" @click="submitRerecommend">重新推荐</Button>
         <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="!canReparse" :loading="reparseLoading" loading-text="提交中" @click="submitReparse">重新解析</Button>
         <Button variant="outline" class="rounded-md" size="lg" type="button" :disabled="loading" @click="loadAll">{{ loading ? '刷新中...' : '刷新详情' }}</Button>
@@ -179,6 +184,24 @@
     </div>
 
     <div v-if="pageNotice.message" class="rounded-md px-4 py-3 text-sm font-medium" :class="noticeClass(pageNotice.type)">{{ pageNotice.message }}</div>
+
+    <details v-if="documentDetail" class="rounded-lg border bg-card px-4 py-3 text-sm">
+      <summary class="cursor-pointer">
+        文件版本 {{ documentDetail.revision || '原始版' }}
+        <span class="ml-3 text-muted-foreground">
+          {{ activeRelease ? '线上版本 ' + (activeRelease.revision || '原始版') : documentDetail.lastIndexTaskId ? '已发布历史索引' : '尚未发布' }}
+          · 查看发布记录
+        </span>
+      </summary>
+      <p class="my-3 text-muted-foreground">未勾选自动发布时，上传后请确认切块策略并构建索引。发布成功前，检索继续使用原线上版本。切换索引不会覆盖当前文件。</p>
+      <div v-for="release in documentDetail.releases" :key="release.taskId" class="flex flex-wrap items-center gap-3 border-t py-2">
+        <strong>版本 {{ release.revision || '原始版' }}</strong>
+        <time class="text-muted-foreground">{{ release.created }}</time>
+        <span>新增 {{ release.added }} · 移除 {{ release.removed }} · 复用 {{ release.reused }} · 新算向量 {{ release.embedded }}</span>
+        <strong v-if="release.active" class="ml-auto">线上使用中</strong>
+        <Button v-else size="sm" class="ml-auto" variant="outline" :disabled="!canReparse || revisionBusy" @click="activateRelease(release)">切换到此索引</Button>
+      </div>
+    </details>
 
     <article v-if="documentDetail" class="glass-card glass-edge rounded-glass border">
       <nav class="flex overflow-x-auto rounded-tl-lg rounded-tr-lg bg-secondary" aria-label="文档工作台章节导航">
@@ -643,6 +666,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDownIcon, ArrowDownTrayIcon, ArrowLeftIcon, ArrowPathIcon, ArrowRightIcon, CheckCircleIcon, ChevronDownIcon, ChevronUpIcon, ClipboardDocumentIcon, ClockIcon, ExclamationCircleIcon, EyeIcon, MagnifyingGlassIcon, PlusIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { APIError, manageApi } from '../../api/api'
+import { useConfirm } from '@/composables/useConfirm'
 import AdminStatusBadge from '../../components/admin/AdminStatusBadge.vue'
 import DocumentParseRouteProgressDialog from '../../components/admin/DocumentParseRouteProgressDialog.vue'
 import DocumentTaskHistoryDialog from '../../components/admin/DocumentTaskHistoryDialog.vue'
@@ -788,11 +812,7 @@ const chunkTotalPages = computed(() => {
   return Math.max(1, Math.ceil(chunkTotalCount.value / Math.max(1, chunkCurrentPageSize.value)))
 })
 const chunkParentCount = computed(() => {
-  return new Set(
-    chunkRecords.value
-      .map((item) => normalizeCode(item.parentBlockId))
-      .filter(Boolean)
-  ).size
+  return Number(chunkQuery.value?.parentCount || 0)
 })
 const chunkVectorReadyCount = computed(() => {
   return chunkRecords.value.filter((item) => normalizeCode(item.vectorStatus) === '3').length
@@ -817,8 +837,8 @@ const chunkGroupedRecords = computed(() => {
         parentBlockId: item.parentBlockId,
         parentBlockNo: item.parentBlockNo,
         parentChildCount: item.parentChildCount,
-        parentStart子块No: item.parentStart子块No,
-        parentEnd子块No: item.parentEnd子块No,
+        parentStartChunkNo: item.parentStartChunkNo,
+        parentEndChunkNo: item.parentEndChunkNo,
         sectionPath: item.sectionPath,
         items: []
       })
@@ -1800,9 +1820,9 @@ function build子块RelationText(chunk) {
   const parentNo = chunk.parentBlockNo || '-'
   const total = Number(chunk.parentChildCount || 0)
   const current子块No = Number(chunk.chunkNo || 0)
-  const start子块No = Number(chunk.parentStart子块No || 0)
-  if (total > 0 && current子块No > 0 && start子块No > 0) {
-    const siblingIndex = current子块No - start子块No + 1
+  const startChunkNo = Number(chunk.parentStartChunkNo || 0)
+  if (total > 0 && current子块No > 0 && startChunkNo > 0) {
+    const siblingIndex = current子块No - startChunkNo + 1
     return `父块 P#${parentNo} · 同父第 ${siblingIndex}/${total} 子块`
   }
   return `父块 P#${parentNo} · 共 ${total || 0} 子块`
@@ -2021,8 +2041,12 @@ async function loadTaskLogs() {
 }
 
 async function loadBuildTaskLogs() {
+  if (hasCode(documentDetail.value?.latestTaskType, 1)) {
+    buildTaskSnapshot.value = null
+    return
+  }
   try {
-    await loadBuildProgress({ resetLogs: true })
+    await loadBuildProgress({ resetLogs: true, taskId: documentDetail.value?.latestTaskId })
   } catch (error) {
     console.error('读取构建进度失败', error)
   }
@@ -2357,6 +2381,60 @@ async function submitRerecommend() {
     showNotice(normalizeError(error, '重新推荐失败'), 'danger')
   } finally {
     rerecommendLoading.value = false
+  }
+}
+
+const { confirm: confirmRelease } = useConfirm()
+const autoBuild = ref(false)
+const revisionInput = ref(null)
+const revisionBusy = ref(false)
+const activeRelease = computed(() => documentDetail.value?.releases?.find(item => item.active))
+
+async function uploadRevision(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || !canReparse.value || revisionBusy.value) return
+  revisionBusy.value = true
+  try {
+    const result = await manageApi.uploadDocument({
+      file,
+      operatorId: OPERATOR_ID,
+      documentId: documentId.value,
+      knowledgeBaseId: documentDetail.value.knowledgeBaseId,
+      baseRevision: documentDetail.value.revision,
+      autoBuild: Boolean(autoBuild.value && documentDetail.value.lastIndexTaskId)
+    })
+    await loadAll()
+    if (result.unchanged) {
+      showNotice('文件内容未变，已跳过解析。', 'info')
+      return
+    }
+    autoBuild.value = false
+    openParseRouteDialog(result.taskId)
+  } catch (error) {
+    showNotice(normalizeError(error, '上传新版本失败'), 'danger')
+  } finally {
+    revisionBusy.value = false
+  }
+}
+
+async function activateRelease(release) {
+  if (!await confirmRelease('确认将线上检索切换到所选索引？当前上传的文件会保留。', '切换索引')) return
+  revisionBusy.value = true
+  try {
+    await manageApi.activateDocumentIndex({
+      documentId: documentId.value,
+      taskId: release.taskId,
+      expectedTaskId: documentDetail.value.lastIndexTaskId
+    })
+    chunkDetailDrawerOpen.value = false
+    chunkPageNo.value = 1
+    await loadAll()
+    showNotice('线上索引已切换。', 'success')
+  } catch (error) {
+    showNotice(normalizeError(error, '索引切换失败'), 'danger')
+  } finally {
+    revisionBusy.value = false
   }
 }
 

@@ -352,7 +352,7 @@ function canDeleteDocument(item) {
 function buildDeleteTitle(item) {
   if (hasRunningDocumentTask(item)) return '请等待当前任务完成后再删除'
   if (deletingDocumentId.value) return '当前有文档正在删除'
-  return '删除文档以及关联的索引、存储文件'
+  return '下线文档并清理关联索引'
 }
 
 async function submitUpload() {
@@ -389,13 +389,13 @@ async function deleteDocument(item) {
   if (hasRunningDocumentTask(item)) { showNotice('当前文档存在进行中的任务，请等待任务完成后再删除。', 'danger'); return }
   const documentId = String(item.documentId)
   const documentName = item.documentName || item.originalFileName || documentId
-  if (!await confirm(`确认删除文档《${documentName}》吗？\n\n将同时删除 MySQL 记录、向量库数据和 MinIO 存储文件，删除后不可恢复。`, '确认删除')) return
+  if (!await confirm(`确认删除文档《${documentName}》吗？\n\n文档将立即停止检索，索引会在后台清理。原始文件和上传记录将保留。`, '确认删除')) return
   deletingDocumentId.value = documentId; clearNotice()
   try {
     await manageApi.deleteDocument({ documentId })
     const nextPage = documents.value.length === 1 && currentPage.value > 1 ? currentPage.value - 1 : currentPage.value
     await loadDocuments(nextPage)
-    showNotice(`文档《${documentName}》已删除，关联数据已同步清理。`, 'success')
+    showNotice(`文档《${documentName}》已下线，索引将在后台清理。`, 'success')
   } catch (error) {
     console.error('删除文档失败', error); showNotice(normalizeError(error, '删除文档失败'), 'danger')
   } finally {

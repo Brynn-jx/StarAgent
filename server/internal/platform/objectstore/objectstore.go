@@ -7,12 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"io"
-	"strconv"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -210,10 +210,10 @@ func (c *Client) RemoveOriginal(ctx context.Context, stored StoredObject) error 
 	return nil
 }
 
-// UploadParsedText 把解析纯文本保存到 <ParseTextPrefix>/<documentID>.txt。
-func (c *Client) UploadParsedText(ctx context.Context, documentID int64, text string) (string, error) {
-	if documentID <= 0 {
-		return "", fmt.Errorf("objectstore: documentID 非法: %d", documentID)
+// UploadParsedText 把解析纯文本保存到 <ParseTextPrefix>/<parseTaskID>.txt。
+func (c *Client) UploadParsedText(ctx context.Context, parseTaskID int64, text string) (string, error) {
+	if parseTaskID <= 0 {
+		return "", fmt.Errorf("objectstore: parseTaskID 非法: %d", parseTaskID)
 	}
 	if err := c.ensureBucket(ctx); err != nil {
 		return "", err
@@ -222,7 +222,7 @@ func (c *Client) UploadParsedText(ctx context.Context, documentID int64, text st
 	if prefix == "" {
 		prefix = "rag/parsed-text"
 	}
-	objectName := prefix + "/" + strconv.FormatInt(documentID, 10) + ".txt"
+	objectName := prefix + "/" + strconv.FormatInt(parseTaskID, 10) + ".txt"
 	body := []byte(text)
 	_, err := c.client.PutObject(ctx, c.cfg.BucketName, objectName, bytes.NewReader(body), int64(len(body)), minio.PutObjectOptions{
 		ContentType: "text/plain; charset=utf-8",

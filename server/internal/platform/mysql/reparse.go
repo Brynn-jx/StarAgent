@@ -35,7 +35,7 @@ func (s *DocumentStore) FindRecommendDocument(ctx context.Context, documentID in
 // ListParseBlocks 读取某次解析任务留下的有效块，供重新推荐还原标题和段落统计。
 func (s *DocumentStore) ListParseBlocks(ctx context.Context, documentID, taskID int64) ([]document.ParseBlock, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT block_no, block_type, section_path, canonical_path, page_no, page_range,
+		SELECT id, block_no, block_type, section_path, canonical_path, page_no, page_range,
 			text, table_html, image_caption
 		FROM nexus_agent_document_block
 		WHERE document_id = ? AND task_id = ? AND status = 1
@@ -51,7 +51,7 @@ func (s *DocumentStore) ListParseBlocks(ctx context.Context, documentID, taskID 
 		var section, canonical, pageRange, text, tableHTML, caption sql.NullString
 		var pageNo sql.NullInt64
 		if err := rows.Scan(
-			&block.BlockNo, &block.BlockType, &section, &canonical, &pageNo, &pageRange,
+			&block.ID, &block.BlockNo, &block.BlockType, &section, &canonical, &pageNo, &pageRange,
 			&text, &tableHTML, &caption,
 		); err != nil {
 			return nil, err
@@ -79,6 +79,9 @@ func (s *DocumentStore) CreateParseRetry(ctx context.Context, documentID int64, 
 	}
 	defer tx.Rollback()
 
+	if err = lockIdle(ctx, tx, documentID); err != nil {
+		return err
+	}
 	triggerSource := 1
 	operatorType := 1
 	var operatorID any

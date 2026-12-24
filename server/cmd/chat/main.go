@@ -23,6 +23,7 @@ import (
 	appmysql "staragent/server/internal/platform/mysql"
 	"staragent/server/internal/platform/objectstore"
 	"staragent/server/internal/ragtools"
+	"staragent/server/migrations"
 )
 
 func main() {
@@ -63,6 +64,9 @@ func serve() error {
 	if err := db.Ping(); err != nil {
 		return err
 	}
+	if err = migrations.Ensure(context.Background(), db); err != nil {
+		return err
+	}
 	ids, err := id.NewGenerator(1, 1)
 	if err != nil {
 		return err
@@ -82,26 +86,58 @@ func serve() error {
 		return err
 	}
 	defer queue.Close()
+	indexCfg := cfg.Kafka.IndexConfig()
+	indexQueue, err := kafka.New(indexCfg)
+	if err != nil {
+		return err
+	}
+	defer indexQueue.Close()
 	consumer, err := kafka.NewConsumer(cfg.Kafka)
 	if err != nil {
 		return err
 	}
+	indexConsumer, err := kafka.NewConsumer(indexCfg)
+	if err != nil {
+		return err
+	}
 	models := modelclient.New(cfg.Model)
-	uploadService := document.New(ids, catalog, objects, records, queue, parser, models.Available())
+	uploadService := document.New(ids, catalog, objects, records, queue, parser, models.Available()).WithIndex(indexQueue, models)
+	closeEngine, err := configureEngine(context.Background(), uploadService)
+	if err != nil {
+		return err
+	}
+	defer closeEngine()
+	go records.Maintain(context.Background(), uploadService)
 	go func() {
 		if err := consumer.Run(context.Background(), uploadService.HandleParseRoute); err != nil {
 			log.Printf("解析消费者退出: %v", err)
 		}
 	}()
-	http.HandleFunc("/admin/auth/login", httpauth.Login(auth.New(cfg.AdminAuth)))
-	http.HandleFunc("/manage/document/upload", manage.Upload(uploadService))
-	http.HandleFunc("/manage/document/detail/query", manage.QueryDocumentDetail(uploadService))
-	http.HandleFunc("/manage/document/parse-route/progress/query", manage.QueryParseProgress(uploadService))
-	http.HandleFunc("/manage/document/task/log/query", manage.QueryTaskLogs(uploadService))
-	http.HandleFunc("/manage/document/strategy/plan/query", manage.QueryStrategyPlan(uploadService))
-	http.HandleFunc("/manage/document/strategy/confirm", manage.ConfirmStrategy(uploadService))
-	http.HandleFunc("/manage/document/strategy/recommend", manage.Rerecommend(uploadService))
-	http.HandleFunc("/manage/document/parse/retry", manage.Reparse(uploadService))
-	http.HandleFunc("/manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
+	go func() {
+		if err := indexConsumer.RunIndex(context.Background(), uploadService.HandleIndexBuild); err != nil {
+			log.Printf("索引构建消费者退出: %v", err)
+		}
+	}()
+	admin := auth.New(cfg.AdminAuth)
+	http.HandleFunc("/admin/auth/login", httpauth.Login(admin))
+	mux := http.NewServeMux()
+	http.Handle("/manage/", admin.RequireAdmin(mux))
+	mux.HandleFunc("POST /manage/document/index/activate", manage.Activate(uploadService))
+	mux.HandleFunc("POST /manage/document/page/query", manage.DocumentPage(uploadService))
+	mux.HandleFunc("POST /manage/document/delete", manage.DeleteDocument(uploadService))
+	mux.HandleFunc("POST /manage/knowledge/search", manage.Search(uploadService))
+	mux.HandleFunc("POST /manage/document/upload", manage.Upload(uploadService))
+	mux.HandleFunc("POST /manage/document/detail/query", manage.QueryDocumentDetail(uploadService))
+	mux.HandleFunc("POST /manage/document/parse-route/progress/query", manage.QueryParseProgress(uploadService))
+	mux.HandleFunc("POST /manage/document/task/log/query", manage.QueryTaskLogs(uploadService))
+	mux.HandleFunc("POST /manage/document/strategy/plan/query", manage.QueryStrategyPlan(uploadService))
+	mux.HandleFunc("POST /manage/document/strategy/confirm", manage.ConfirmStrategy(uploadService))
+	mux.HandleFunc("POST /manage/document/strategy/recommend", manage.Rerecommend(uploadService))
+	mux.HandleFunc("POST /manage/document/parse/retry", manage.Reparse(uploadService))
+	mux.HandleFunc("POST /manage/document/index/build", manage.BuildIndex(uploadService))
+	mux.HandleFunc("POST /manage/document/index/build/progress/query", manage.QueryIndexBuildProgress(uploadService))
+	mux.HandleFunc("POST /manage/document/chunk/query", manage.QueryDocumentChunks(uploadService))
+	mux.HandleFunc("POST /manage/document/chunk/detail/query", manage.QueryDocumentChunkDetail(uploadService))
+	mux.HandleFunc("POST /manage/knowledge/base/list", manage.ListKnowledgeBases(catalog))
 	return http.ListenAndServe(cfg.Server.Addr, nil)
 }

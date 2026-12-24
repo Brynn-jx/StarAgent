@@ -68,21 +68,26 @@ type ParseDocument struct {
 	ObjectName       string
 	ParseStatus      int
 	StrategyStatus   int
+	IndexStatus      int
 	LastParseTaskID  int64
 	CurrentPlanID    int64
 }
 
 // ParseTask 是解析时从任务表读出的字段。
 type ParseTask struct {
-	ID           int64
-	DocumentID   int64
-	TaskType     int
-	TaskStatus   int
-	CurrentStage int
+	ReusePlanID       int64
+	ID                int64
+	DocumentID        int64
+	PlanID            int64
+	SourceParseTaskID int64
+	TaskType          int
+	TaskStatus        int
+	CurrentStage      int
 }
 
 // ParseBlock 是准备写入 nexus_agent_document_block 的一个解析块。
 type ParseBlock struct {
+	ID                int64
 	BlockNo           int
 	BlockType         string
 	ParentBlockNo     *int
@@ -113,6 +118,11 @@ type TaskLog struct {
 
 // HandleParseRoute 处理一条解析消息。消息里只有文档 ID 和任务 ID。
 func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRouteMessage) error {
+	unlock, err := s.Records.LockDocument(ctx, message.DocumentID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	doc, err := s.Records.FindDocument(ctx, message.DocumentID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -130,14 +140,26 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 	if task.DocumentID != doc.ID || task.TaskType != TaskTypeParseRoute {
 		return nil
 	}
-	// 任务已经成功，或者这篇文档已经由当前任务解析并生成方案时，直接跳过。
-	if task.TaskStatus == TaskStatusSuccess {
+	// A redelivery may follow a crash between saving the plan and queueing the build.
+	if task.TaskStatus == TaskStatusFailed {
 		return nil
 	}
 	if doc.ParseStatus == ParseStatusSuccess && doc.LastParseTaskID == task.ID && doc.CurrentPlanID > 0 {
 		if task.TaskStatus != TaskStatusSuccess {
-			return s.Records.MarkTaskSucceeded(ctx, task.ID, TaskStageStrategy, time.Now())
+			if err := s.Records.MarkTaskSucceeded(ctx, task.ID, TaskStageStrategy, time.Now()); err != nil {
+				return err
+			}
 		}
+		if task.ReusePlanID != 0 && doc.IndexStatus == IndexStatusWaiting {
+			if doc.StrategyStatus == StrategyStatusConfirmed {
+				_, err := s.BuildIndex(ctx, doc.ID, doc.CurrentPlanID, 0)
+				return err
+			}
+			return s.completeAutoBuild(ctx, doc.ID, doc.CurrentPlanID, task)
+		}
+		return nil
+	}
+	if task.TaskStatus == TaskStatusSuccess {
 		return nil
 	}
 
@@ -182,7 +204,7 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, errors.New("解析结果 parsedText 为空"))
 	}
 
-	textPath, err := s.Objects.UploadParsedText(ctx, doc.ID, result.ParsedText)
+	textPath, err := s.Objects.UploadParsedText(ctx, task.ID, result.ParsedText)
 	if err != nil {
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, err)
 	}
@@ -226,7 +248,7 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 	if err != nil {
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, err)
 	}
-	if err := s.Records.SaveRecommendedPlan(ctx, StrategyPlan{
+	if err := s.Records.SaveRecommendedPlan(ctx, StrategyPlan{ParseTaskID: task.ID,
 		ID:                  planID,
 		DocumentID:          doc.ID,
 		StrategySnapshot:    draft.Snapshot,
@@ -251,6 +273,15 @@ func (s *Service) HandleParseRoute(ctx context.Context, message kafka.ParseRoute
 		DetailJSON:   fmt.Sprintf(`{"planId":"%d","strategySnapshot":%q}`, planID, draft.Snapshot),
 	}); err != nil {
 		return s.markParseFailed(ctx, doc.ID, task.ID, stage, start, err)
+	}
+	return s.completeAutoBuild(ctx, doc.ID, planID, task)
+}
+
+func (s *Service) completeAutoBuild(ctx context.Context, documentID, planID int64, task ParseTask) error {
+	if task.ReusePlanID > 0 {
+		if e := s.buildWithPublishedStrategy(ctx, documentID, planID, task.ReusePlanID); e != nil {
+			return s.Records.AppendTaskLog(ctx, TaskLog{TaskID: task.ID, DocumentID: documentID, StageType: TaskStageStrategy, EventType: LogEventFailed, LogLevel: LogLevelError, OperatorType: OperatorTypeSystem, Content: "自动构建未提交，请在工作台重试。" + clipMessage(e.Error()), DetailJSON: "{}"})
+		}
 	}
 	return nil
 }

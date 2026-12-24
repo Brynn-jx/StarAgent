@@ -73,6 +73,9 @@ func (s *Service) Reparse(ctx context.Context, documentID, operatorID int64) (Pa
 		DocumentID: documentID,
 		TaskID:     task.ID,
 	}); err != nil {
+		if e := s.Records.FailQueuedParse(context.WithoutCancel(ctx), documentID, task.ID); e != nil {
+			return ParseRetryResult{}, e
+		}
 		return ParseRetryResult{}, err
 	}
 	return ParseRetryResult{
@@ -125,7 +128,7 @@ func (s *Service) Rerecommend(ctx context.Context, documentID, operatorID int64)
 	if err != nil {
 		return StrategyPlanQueryResult{}, err
 	}
-	if err := s.Records.SaveRecommendedPlan(ctx, StrategyPlan{
+	if err := s.Records.SaveRecommendedPlan(ctx, StrategyPlan{ParseTaskID: doc.LastParseTaskID,
 		ID:                  planID,
 		DocumentID:          documentID,
 		StrategySnapshot:    draft.Snapshot,

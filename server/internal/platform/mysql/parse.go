@@ -14,14 +14,14 @@ func (s *DocumentStore) FindDocument(ctx context.Context, documentID int64) (doc
 	// bucket_name、object_name、parse_status。条件是 id 且 status=1。
 	row := s.db.QueryRowContext(ctx, `
 		SELECT id, original_file_name, file_type, mime_type, bucket_name, object_name,
-			parse_status, strategy_status, last_parse_task_id, current_plan_id
+			parse_status, strategy_status, index_status, last_parse_task_id, current_plan_id
 		FROM nexus_agent_document WHERE id = ? AND status = 1`, documentID)
 	var doc document.ParseDocument
 	var mime sql.NullString
 	var lastParseTaskID, currentPlanID sql.NullInt64
 	if err := row.Scan(
 		&doc.ID, &doc.OriginalFileName, &doc.FileType, &mime, &doc.BucketName, &doc.ObjectName,
-		&doc.ParseStatus, &doc.StrategyStatus, &lastParseTaskID, &currentPlanID,
+		&doc.ParseStatus, &doc.StrategyStatus, &doc.IndexStatus, &lastParseTaskID, &currentPlanID,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return document.ParseDocument{}, sql.ErrNoRows
@@ -39,15 +39,19 @@ func (s *DocumentStore) FindTask(ctx context.Context, taskID int64) (document.Pa
 	// 从 nexus_agent_document_task 读取 id、document_id、task_type、task_status、current_stage。
 	// 条件是 id 且 status=1。
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, document_id, task_type, task_status, current_stage 
-		FROM nexus_agent_document_task WHERE id = ? AND status = 1`, taskID)
+		`SELECT id, document_id, plan_id, source_parse_task_id, task_type, task_status, current_stage,
+ COALESCE((SELECT reuse_plan_id FROM nexus_agent_document_revision WHERE upload_task_id=t.id),0)
+ FROM nexus_agent_document_task t WHERE id = ? AND status = 1`, taskID)
 	var task document.ParseTask
-	if err := row.Scan(&task.ID, &task.DocumentID, &task.TaskType, &task.TaskStatus, &task.CurrentStage); err != nil {
+	var planID, sourceParseTaskID sql.NullInt64
+	if err := row.Scan(&task.ID, &task.DocumentID, &planID, &sourceParseTaskID, &task.TaskType, &task.TaskStatus, &task.CurrentStage, &task.ReusePlanID); err != nil {
 		if err == sql.ErrNoRows {
 			return document.ParseTask{}, sql.ErrNoRows
 		}
 		return document.ParseTask{}, err
 	}
+	task.PlanID = planID.Int64
+	task.SourceParseTaskID = sourceParseTaskID.Int64
 	return task, nil
 }
 

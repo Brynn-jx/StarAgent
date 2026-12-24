@@ -38,6 +38,7 @@ const (
 
 // StrategyPlan 是一次系统推荐要写入的方案。
 type StrategyPlan struct {
+	ParseTaskID         int64
 	ID                  int64
 	DocumentID          int64
 	StrategySnapshot    string

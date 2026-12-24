@@ -14,6 +14,10 @@ func (s *DocumentStore) ConfirmExistingPlan(ctx context.Context, write document.
 		return err
 	}
 	defer tx.Rollback()
+	var locked int64
+	if err = tx.QueryRowContext(ctx, "SELECT id FROM nexus_agent_document WHERE id=? AND current_plan_id=? AND parse_status=3 AND index_status<>2 AND status=1 FOR UPDATE", write.DocumentID, write.PlanID).Scan(&locked); err != nil {
+		return err
+	}
 
 	// 没有操作人时，confirm_user_id 写成 NULL。
 	var ConfirmUserID any
@@ -52,6 +56,10 @@ func (s *DocumentStore) SaveAdjustedPlan(ctx context.Context, write document.Adj
 		return err
 	}
 	defer tx.Rollback()
+	var locked int64
+	if err = tx.QueryRowContext(ctx, "SELECT id FROM nexus_agent_document WHERE id=? AND current_plan_id=? AND parse_status=3 AND index_status<>2 AND status=1 FOR UPDATE", write.DocumentID, write.OldPlanID).Scan(&locked); err != nil {
+		return err
+	}
 
 	// 旧方案不再使用，plan_status 改成 4，表示已废弃。
 	_, err = tx.ExecContext(ctx, `

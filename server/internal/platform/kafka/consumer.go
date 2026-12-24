@@ -2,12 +2,13 @@ package kafka
 
 import (
 	"context"
-	"errors"
-	"strings"
-	"time"
 	"crypto/tls"
 	"encoding/json"
-	
+	"errors"
+	"log"
+	"strings"
+	"time"
+
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/plain"
 )
@@ -84,11 +85,71 @@ func (c *Consumer) Run(ctx context.Context, handle func(context.Context, ParseRo
 			}
 			continue
 		}
-		if err := handle(ctx, message); err != nil {
+		if err := retryDelivery(ctx, message, handle); err != nil {
 			return err
 		}
 		if err := reader.CommitMessages(ctx, msg); err != nil {
 			return err
+		}
+	}
+}
+
+// RunIndex 持续读取索引构建消息。ctx 取消时退出。
+func (c *Consumer) RunIndex(ctx context.Context, handle func(context.Context, IndexBuildMessage) error) error {
+	if handle == nil {
+		return errors.New("kafka: handle 不能为空")
+	}
+	var dialer *kafka.Dialer
+	if strings.TrimSpace(c.username) != "" {
+		dialer = &kafka.Dialer{
+			Timeout: 10 * time.Second,
+			SASLMechanism: plain.Mechanism{
+				Username: c.username,
+				Password: c.password,
+			},
+			TLS: &tls.Config{MinVersion: tls.VersionTLS12},
+		}
+	}
+	reader := kafka.NewReader(kafka.ReaderConfig{
+		Brokers:     c.brokers,
+		Topic:       c.topic,
+		GroupID:     c.groupID,
+		StartOffset: kafka.FirstOffset,
+		Dialer:      dialer,
+	})
+	defer reader.Close()
+	for {
+		msg, err := reader.FetchMessage(ctx)
+		if err != nil {
+			return err
+		}
+		var message IndexBuildMessage
+		if err := json.Unmarshal(msg.Value, &message); err != nil {
+			if err := reader.CommitMessages(ctx, msg); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := retryDelivery(ctx, message, handle); err != nil {
+			return err
+		}
+		if err := reader.CommitMessages(ctx, msg); err != nil {
+			return err
+		}
+	}
+}
+
+func retryDelivery[T any](ctx context.Context, message T, handle func(context.Context, T) error) error {
+	for {
+		if err := handle(ctx, message); err == nil {
+			return nil
+		} else {
+			log.Printf("任务执行中断，将重试: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
 		}
 	}
 }

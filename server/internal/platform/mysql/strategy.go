@@ -68,7 +68,7 @@ func (s *DocumentStore) SaveRecommendedPlan(ctx context.Context, plan document.S
 	if err := tx.QueryRowContext(ctx, `
 		SELECT current_plan_id
 		FROM nexus_agent_document
-		WHERE id = ? AND status = 1`, plan.DocumentID).Scan(&currentPlanID); err != nil {
+		WHERE id = ? AND status = 1 AND parse_status=3 AND index_status<>2 AND last_parse_task_id=? FOR UPDATE`, plan.DocumentID, plan.ParseTaskID).Scan(&currentPlanID); err != nil {
 		return err
 	}
 	if currentPlanID.Valid && currentPlanID.Int64 > 0 && currentPlanID.Int64 != plan.ID {

@@ -489,11 +489,12 @@ export const adminAuthApi = {
 }
 
 export const manageApi = {
-  uploadDocument({ file, documentName, operatorId, knowledgeBaseId }) {
+  uploadDocument({ file, documentName, operatorId, knowledgeBaseId, documentId, baseRevision, autoBuild }) {
     const formData = new FormData()
     formData.append('file', file)
 
     const meta = stringifyManageValue({
+      documentId, baseRevision, autoBuild,
       documentName: documentName || '',
       operatorId: operatorId ?? '',
       knowledgeBaseId: knowledgeBaseId || ''
@@ -551,6 +552,13 @@ export const manageApi = {
       body: stringifyManageValue({
         documentId
       })
+    })
+  },
+
+  activateDocumentIndex(payload) {
+    return requestApiEnvelope('/manage/document/index/activate', {
+      method: 'POST',
+      body: stringifyManageValue(payload)
     })
   },
 

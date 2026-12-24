@@ -109,6 +109,11 @@ func QueryTaskLogs(service *document.Service) http.HandlerFunc {
 
 func writeQuery(w http.ResponseWriter, data any, err error) {
 	if err != nil {
+		var uploadErr *document.UploadError
+		if errors.As(err, &uploadErr) {
+			httpapi.Write(w, httpapi.Fail(uploadErr.Code, uploadErr.Message))
+			return
+		}
 		var queryErr *document.QueryError
 		if errors.As(err, &queryErr) {
 			httpapi.Write(w, httpapi.Fail(queryErr.Code, queryErr.Message))

@@ -47,6 +47,22 @@ func stageView(code int) (string, string) {
 		return "STRATEGY_ROUTE", "策略推荐"
 	case 4:
 		return "STRATEGY_CONFIRM", "等待人工确认"
+	case TaskStageChunkExecute:
+		return "CHUNK_EXECUTE", "切块执行"
+	case TaskStageChunkPost:
+		return "CHUNK_POST_PROCESS", "切块后处理"
+	case 7:
+		return "VECTORIZE", "向量化"
+	case TaskStageStoreComplete:
+		return "STORE_COMPLETE", "入库完成"
+	case 9:
+		return "KEYWORD_INDEX", "关键词索引"
+	case 10:
+		return "GRAPH_RAG", "GraphRAG"
+	case 11:
+		return "GRAPH_TYPED_INDEX", "GraphRAG 派生索引"
+	case 12:
+		return "RAPTOR", "RAPTOR"
 	default:
 		return "", ""
 	}

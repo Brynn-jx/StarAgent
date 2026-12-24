@@ -2,12 +2,15 @@ package document
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"staragent/server/internal/indexing"
 	"staragent/server/internal/knowledge"
 	"staragent/server/internal/platform/id"
 	"staragent/server/internal/platform/kafka"
@@ -29,6 +32,9 @@ const (
 
 // UploadMeta 是前端 meta 中的文档说明。
 type UploadMeta struct {
+	AutoBuild       bool   `json:"autoBuild"`
+	DocumentID      string `json:"documentId,omitempty"`
+	BaseRevision    *int64 `json:"baseRevision,omitempty,string"`
 	DocumentName    string `json:"documentName"`    // 展示名称，为空时使用原始文件名。
 	OperatorID      string `json:"operatorId"`      // 操作人 ID，前端以字符串提交。
 	KnowledgeBaseID string `json:"knowledgeBaseId"` // 所属知识库 ID，前端以字符串提交。
@@ -44,6 +50,10 @@ type File struct {
 
 // Document 是上传时要写入的文档记录。
 type Document struct {
+	AutoBuild         bool
+	FileHash          string
+	Replace           bool
+	BaseRevision      int64
 	ID                int64
 	Name              string
 	OriginalFileName  string
@@ -74,6 +84,8 @@ type Task struct {
 
 // UploadResult 是上传成功后返回给前端的数据。
 type UploadResult struct {
+	Revision       int64  `json:"revision"`
+	Unchanged      bool   `json:"unchanged"`
 	DocumentID     string `json:"documentId"`
 	TaskID         string `json:"taskId"`
 	DocumentName   string `json:"documentName"`
@@ -94,6 +106,8 @@ func (e *UploadError) Error() string {
 
 // Repository 保存上传产生的文档和任务，并供解析流程读取和更新这些记录。
 type Repository interface {
+	ListDocuments(context.Context, string, int, int) ([]DocumentDetailResult, int64, error)
+	RevisionStore
 	SaveDocumentTaskLog(ctx context.Context, doc Document, task Task) error
 	FindDocument(ctx context.Context, documentID int64) (ParseDocument, error)
 	FindTask(ctx context.Context, taskID int64) (ParseTask, error)
@@ -123,22 +137,63 @@ type Repository interface {
 	FindRecommendDocument(ctx context.Context, documentID int64) (RecommendDocument, error)
 	ListParseBlocks(ctx context.Context, documentID, taskID int64) ([]ParseBlock, error)
 	CreateParseRetry(ctx context.Context, documentID int64, task Task) error
+	FindIndexDocument(ctx context.Context, documentID int64) (IndexDocument, error)
+	CountRunningIndexTasks(ctx context.Context, documentID int64) (int, error)
+	FindLatestIndexTask(ctx context.Context, documentID int64) (IndexTask, error)
+	FindIndexTask(ctx context.Context, taskID int64) (IndexTask, error)
+	CreateIndexBuild(ctx context.Context, write IndexBuildWrite) error
+	MarkIndexSubmitFailed(ctx context.Context, documentID, taskID int64, message string) error
+	MarkIndexBuilding(ctx context.Context, documentID, taskID int64, start time.Time) error
+	UpdateStepExecuteStatus(ctx context.Context, planID int64, status int) error
+	MarkIndexFailed(ctx context.Context, documentID, taskID int64, stage int, start time.Time, message string) error
+	CountIndexChunks(ctx context.Context, documentID, taskID int64) (int64, error)
+	CountIndexParents(ctx context.Context, documentID, taskID int64) (int64, error)
+	ListIndexChunks(ctx context.Context, documentID, taskID int64, offset, limit int) ([]ChunkRecord, error)
+	FindIndexChunk(ctx context.Context, documentID, taskID, chunkID int64) (ChunkRecord, error)
+	FindParentBlock(ctx context.Context, documentID, taskID, parentBlockID int64) (ParentBlockRecord, error)
+	ListSiblingChunks(ctx context.Context, documentID, taskID, parentBlockID int64) ([]ChunkRecord, error)
+}
+
+type Originals interface {
+	UploadOriginal(context.Context, int64, string, string, []byte) (objectstore.StoredObject, error)
+	DownloadOriginal(context.Context, string) ([]byte, error)
+	RemoveOriginal(context.Context, objectstore.StoredObject) error
+	UploadParsedText(context.Context, int64, string) (string, error)
+}
+type ParseQueue interface {
+	SendParseRoute(context.Context, kafka.ParseRouteMessage) error
+}
+type BuildQueue interface {
+	SendIndexBuild(context.Context, kafka.IndexBuildMessage) error
+}
+type Parser interface {
+	Parse(context.Context, ragtools.ParseRequest) (ragtools.ParseResult, error)
 }
 
 // Service 按上传、入库、投递消息的顺序处理文档。
 type Service struct {
-	IDs          *id.Generator       // 生成文档 ID 和任务 ID。
-	Knowledge    *knowledge.Catalog  // 确认知识库存在且可用。
-	Objects      *objectstore.Client // 保存原始文件。
-	Records      Repository          // 保存文档和任务，并在解析时更新它们。
-	Queue        *kafka.Publisher    // 事务提交后投递解析消息。
-	Parser       *ragtools.Client    // 把原始文件交给 Python 解析服务。
-	LLMAvailable bool                // 切块模型已配置时，推荐策略可以使用大模型智能切块。
+	Engine       Engine
+	IDs          *id.Generator      // 生成文档 ID 和任务 ID。
+	Knowledge    *knowledge.Catalog // 确认知识库存在且可用。
+	Objects      Originals          // 保存原始文件。
+	Records      Repository         // 保存文档和任务，并在解析时更新它们。
+	Queue        ParseQueue         // 事务提交后投递解析消息。
+	IndexQueue   BuildQueue         // 事务提交后投递索引构建消息。
+	Parser       Parser             // 把原始文件交给 Python 解析服务。
+	Splitter     indexing.Splitter  // 方案包含大模型切块时，交给 indexing.Build 调用。
+	LLMAvailable bool               // 切块模型已配置时，推荐策略可以使用大模型智能切块。
 }
 
 // New 组装上传和解析所需的依赖。
-func New(ids *id.Generator, knowledge *knowledge.Catalog, objects *objectstore.Client, records Repository, queue *kafka.Publisher, parser *ragtools.Client, llmAvailable bool) *Service {
+func New(ids *id.Generator, knowledge *knowledge.Catalog, objects Originals, records Repository, queue ParseQueue, parser Parser, llmAvailable bool) *Service {
 	return &Service{IDs: ids, Knowledge: knowledge, Objects: objects, Records: records, Queue: queue, Parser: parser, LLMAvailable: llmAvailable}
+}
+
+// WithIndex 接入索引构建队列和切块模型。
+func (s *Service) WithIndex(queue BuildQueue, splitter indexing.Splitter) *Service {
+	s.IndexQueue = queue
+	s.Splitter = splitter
+	return s
 }
 
 // Upload 校验文件，保存原件和记录，并在提交后投递解析任务。
@@ -155,13 +210,51 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	if err != nil {
 		return UploadResult{}, err
 	}
-	if strings.TrimSpace(meta.MetadataJSON) != "" && !json.Valid([]byte(meta.MetadataJSON)) {
+	meta.MetadataJSON = strings.TrimSpace(meta.MetadataJSON)
+	if meta.MetadataJSON != "" && !json.Valid([]byte(meta.MetadataJSON)) {
 		return UploadResult{}, &UploadError{Code: 10054, Message: "metadataJson 格式非法。"}
 	}
 
-	documentID, err := s.IDs.Next()
+	documentID, err := parseOptionalID(meta.DocumentID)
 	if err != nil {
 		return UploadResult{}, err
+	}
+	replace := documentID != 0
+	revision := int64(0)
+	hash := fmt.Sprintf("%x", sha256.Sum256(file.Bytes))
+	fileType, _ := fileTypeOf(file.Name)
+	if replace {
+		state, e := s.Records.UploadState(ctx, documentID, knowledgeBaseID)
+		if e != nil {
+			return UploadResult{}, e
+		}
+		revision = state.Revision
+		if revision == 0 && state.ObjectName != "" && state.FileType == fileType && state.ParseStatus == ParseStatusSuccess {
+			// Pre-migration uploads have no digest. Only read this one legacy object.
+			if original, e := s.Objects.DownloadOriginal(ctx, state.ObjectName); e == nil {
+				state.Hash = fmt.Sprintf("%x", sha256.Sum256(original))
+			}
+		}
+		if state.Hash == hash && state.FileType == fileType && state.ParseStatus != ParseStatusFailed {
+			if meta.MetadataJSON != "" {
+				if meta.BaseRevision != nil && *meta.BaseRevision != revision {
+					return UploadResult{}, ErrRevisionConflict
+				}
+				if e = s.Records.UpdateMetadata(ctx, documentID, knowledgeBaseID, revision, meta.MetadataJSON); e != nil {
+					return UploadResult{}, e
+				}
+			}
+			return state.UploadResult, nil
+		}
+		if meta.BaseRevision != nil && *meta.BaseRevision != revision {
+			return UploadResult{}, ErrRevisionConflict
+		}
+		meta.DocumentName = state.DocumentName
+	} else {
+		documentID, err = s.IDs.Next()
+		if err != nil {
+			return UploadResult{}, err
+		}
 	}
 	// 上传到 MinIO
 	stored, err := s.Objects.UploadOriginal(ctx, documentID, file.Name, file.ContentType, file.Bytes)
@@ -187,12 +280,9 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 	if err != nil {
 		return UploadResult{}, err
 	}
-	fileType, err := fileTypeOf(file.Name)
-	if err != nil {
-		return UploadResult{}, err
-	}
-
 	doc := newDocument(documentID, file, meta, fileType, base, stored)
+	doc.AutoBuild = meta.AutoBuild
+	doc.FileHash, doc.Replace, doc.BaseRevision = hash, replace, revision
 	task := newParseTask(taskID, doc.ID, operatorID)
 	if err := s.Records.SaveDocumentTaskLog(ctx, doc, task); err != nil {
 		return UploadResult{}, err
@@ -202,10 +292,16 @@ func (s *Service) Upload(ctx context.Context, file File, meta UploadMeta) (Uploa
 		DocumentID: doc.ID,
 		TaskID:     task.ID,
 	}); err != nil {
-		return UploadResult{}, err
+		failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if e := s.Records.FailQueuedParse(failCtx, documentID, taskID); e != nil {
+			return UploadResult{}, e
+		}
+		return UploadResult{}, &UploadError{Code: 20008, Message: "文件已保存，解析消息投递失败，请重新解析。"}
 	}
 
 	return UploadResult{
+		Revision:       revision + 1,
 		DocumentID:     strconv.FormatInt(doc.ID, 10),
 		TaskID:         strconv.FormatInt(task.ID, 10),
 		DocumentName:   doc.Name,

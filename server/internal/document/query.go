@@ -19,47 +19,53 @@ func (e *QueryError) Error() string {
 
 // DocumentDetailSource 是详情页需要的文档字段。
 type DocumentDetailSource struct {
-	ID                int64
-	Name              string
-	OriginalFileName  string
-	FileType          int
-	MimeType          string
-	FileSize          int64
-	ParseStatus       int
-	StrategyStatus    int
-	IndexStatus       int
-	ParseErrorMsg     string
-	KnowledgeBaseID   int64
-	KnowledgeBaseName string
-	CurrentPlanID     int64
-	CreateTime        time.Time
+	Revision, LastIndexTaskID int64
+	ID                        int64
+	Name                      string
+	OriginalFileName          string
+	FileType                  int
+	MimeType                  string
+	FileSize                  int64
+	ParseStatus               int
+	StrategyStatus            int
+	IndexStatus               int
+	ParseErrorMsg             string
+	KnowledgeBaseID           int64
+	KnowledgeBaseName         string
+	CurrentPlanID             int64
+	CreateTime                time.Time
 }
 
 // DocumentDetailResult 是详情页和任务日志弹窗读取的文档。
 type DocumentDetailResult struct {
-	ID                   string `json:"id"`
-	DocumentID           string `json:"documentId"`
-	DocumentName         string `json:"documentName"`
-	OriginalFileName     string `json:"originalFileName"`
-	FileType             int    `json:"fileType"`
-	MimeType             string `json:"mimeType"`
-	FileSize             int64  `json:"fileSize"`
-	ParseStatus          int    `json:"parseStatus"`
-	ParseStatusName      string `json:"parseStatusName"`
-	StrategyStatus       int    `json:"strategyStatus"`
-	StrategyStatusName   string `json:"strategyStatusName"`
-	IndexStatus          int    `json:"indexStatus"`
-	IndexStatusName      string `json:"indexStatusName"`
-	ParseErrorMsg        string `json:"parseErrorMsg"`
-	KnowledgeBaseID      string `json:"knowledgeBaseId"`
-	KnowledgeBaseName    string `json:"knowledgeBaseName"`
-	LatestTaskID         string `json:"latestTaskId"`
-	LatestTaskType       int    `json:"latestTaskType"`
-	LatestTaskTypeName   string `json:"latestTaskTypeName"`
-	LatestTaskStatus     int    `json:"latestTaskStatus"`
-	LatestTaskStatusName string `json:"latestTaskStatusName"`
-	CurrentPlanID        string `json:"currentPlanId"`
-	CreateTime           string `json:"createTime"`
+	EditTime             string    `json:"editTime,omitempty"`
+	FileTypeName         string    `json:"fileTypeName,omitempty"`
+	Revision             int64     `json:"revision"`
+	LastIndexTaskID      string    `json:"lastIndexTaskId"`
+	Releases             []Release `json:"releases"`
+	ID                   string    `json:"id"`
+	DocumentID           string    `json:"documentId"`
+	DocumentName         string    `json:"documentName"`
+	OriginalFileName     string    `json:"originalFileName"`
+	FileType             int       `json:"fileType"`
+	MimeType             string    `json:"mimeType"`
+	FileSize             int64     `json:"fileSize"`
+	ParseStatus          int       `json:"parseStatus"`
+	ParseStatusName      string    `json:"parseStatusName"`
+	StrategyStatus       int       `json:"strategyStatus"`
+	StrategyStatusName   string    `json:"strategyStatusName"`
+	IndexStatus          int       `json:"indexStatus"`
+	IndexStatusName      string    `json:"indexStatusName"`
+	ParseErrorMsg        string    `json:"parseErrorMsg"`
+	KnowledgeBaseID      string    `json:"knowledgeBaseId"`
+	KnowledgeBaseName    string    `json:"knowledgeBaseName"`
+	LatestTaskID         string    `json:"latestTaskId"`
+	LatestTaskType       int       `json:"latestTaskType"`
+	LatestTaskTypeName   string    `json:"latestTaskTypeName"`
+	LatestTaskStatus     int       `json:"latestTaskStatus"`
+	LatestTaskStatusName string    `json:"latestTaskStatusName"`
+	CurrentPlanID        string    `json:"currentPlanId"`
+	CreateTime           string    `json:"createTime"`
 }
 
 // ProgressDocument 是进度查询需要的文档字段。
@@ -166,7 +172,12 @@ func (s *Service) QueryDocumentDetail(ctx context.Context, documentID int64) (Do
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return DocumentDetailResult{}, err
 	}
+	releases, err := s.Records.Releases(ctx, documentID)
+	if err != nil {
+		return DocumentDetailResult{}, err
+	}
 	result := DocumentDetailResult{
+		Revision: doc.Revision, LastIndexTaskID: formatID(doc.LastIndexTaskID), Releases: releases,
 		ID:                 formatID(doc.ID),
 		DocumentID:         formatID(doc.ID),
 		DocumentName:       doc.Name,
@@ -360,4 +371,32 @@ func formatID(id int64) string {
 		return ""
 	}
 	return strconvFormat(id)
+}
+
+type DocumentPage struct {
+	PageNo   int                    `json:"pageNo"`
+	PageSize int                    `json:"pageSize"`
+	Total    int64                  `json:"total"`
+	Records  []DocumentDetailResult `json:"records"`
+}
+
+func (s *Service) Page(ctx context.Context, keyword string, page, size int) (DocumentPage, error) {
+	if page < 1 || page > 10000000 {
+		page = 1
+	}
+	if size < 1 || size > 100 {
+		size = 20
+	}
+	result := DocumentPage{PageNo: page, PageSize: size}
+	var err error
+	result.Records, result.Total, err = s.Records.ListDocuments(ctx, keyword, (page-1)*size, size)
+	for i := range result.Records {
+		r := &result.Records[i]
+		r.ID = r.DocumentID
+		r.FileTypeName, _ = fileTypeName(r.FileType)
+		r.ParseStatusName = parseStatusName(r.ParseStatus)
+		r.StrategyStatusName = strategyStatusName(r.StrategyStatus)
+		r.IndexStatusName = indexStatusName(r.IndexStatus)
+	}
+	return result, err
 }
