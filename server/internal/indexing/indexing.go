@@ -119,6 +119,8 @@ type Splitter interface {
 
 // Chunk 是流水线中的一块文本。
 type Chunk struct {
+	// Seed is the ordinal of the current pipeline input, never a database ID.
+	Seed           int
 	Text           string
 	SectionPath    string
 	CanonicalPath  string
@@ -128,12 +130,19 @@ type Chunk struct {
 
 // ParentChunk 是一个父块及其子块。
 type ParentChunk struct {
+	SplitKey string
+	Reused   bool
 	Chunk
 	Children []Chunk
 }
 
 // Build 按父块、子块流水线生成切块结果。子块文本会落在所属父块内部。
 func Build(ctx context.Context, blocks []Block, parentSteps, childSteps []Step, opt Options, llm Splitter) ([]ParentChunk, error) {
+	return BuildIncremental(ctx, blocks, parentSteps, childSteps, opt, llm, nil)
+}
+
+// BuildIncremental regenerates parents, reusing child boundaries from the active release.
+func BuildIncremental(ctx context.Context, blocks []Block, parentSteps, childSteps []Step, opt Options, llm Splitter, previous SplitCache) ([]ParentChunk, error) {
 	opt = opt.withDefaults()
 	parentSteps = sortSteps(parentSteps)
 	childSteps = sortSteps(childSteps)
@@ -148,17 +157,37 @@ func Build(ctx context.Context, blocks []Block, parentSteps, childSteps []Step, 
 		return nil, errors.New("当前文档没有可用于切块的结构化 blocks。")
 	}
 
-	parents, err := buildParents(ctx, ordered, parentSteps, opt, llm)
+	byID := make(map[int64]Block, len(ordered))
+	for _, b := range ordered {
+		byID[b.ID] = b
+	}
+	parents, err := buildParents(ctx, ordered, parentSteps, opt, llm, byID)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]ParentChunk, 0, len(parents))
+	policy := splitPolicy(parentSteps, childSteps, opt, llm)
 	for _, parent := range parents {
-		children, err := buildChildren(ctx, parent, ordered, childSteps, opt, llm)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result = append(result, ParentChunk{Chunk: parent, Children: children})
+		seeds := childSeeds(parent, byID)
+		for i := range seeds {
+			seeds[i].Seed = i
+		}
+		key := splitKey(policy, parent, seeds)
+		var children []Chunk
+		var hit bool
+		if key != "" {
+			children, hit = restoreChildren(parent, seeds, previous[key])
+		}
+		if !hit {
+			children, err = buildChildren(ctx, parent, seeds, childSteps, opt, llm)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, ParentChunk{Chunk: parent, Children: children, SplitKey: key, Reused: hit})
 	}
 	if len(result) == 0 {
 		return nil, errors.New("当前方案没有生成可用父块。")
@@ -205,14 +234,18 @@ func cloneChunk(source Chunk, text string) Chunk {
 }
 
 func uniqueChunks(chunks []Chunk) []Chunk {
-	seen := make(map[string]struct{}, len(chunks))
+	type identity struct {
+		seed                     int
+		canonical, section, text string
+	}
+	seen := make(map[identity]struct{}, len(chunks))
 	result := make([]Chunk, 0, len(chunks))
 	for _, chunk := range chunks {
 		text := strings.TrimSpace(chunk.Text)
 		if text == "" {
 			continue
 		}
-		key := chunk.CanonicalPath + "||" + chunk.SectionPath + "||" + text
+		key := identity{chunk.Seed, chunk.CanonicalPath, chunk.SectionPath, text}
 		if _, ok := seen[key]; ok {
 			continue
 		}

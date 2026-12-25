@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"staragent/server/internal/document"
+	"staragent/server/internal/indexing"
 )
 
 func (s *DocumentStore) UploadState(ctx context.Context, id, kb int64) (document.UploadState, error) {
@@ -108,6 +109,8 @@ func (s *DocumentStore) Inventory(ctx context.Context, id, active int64) (map[st
 
 func (s *DocumentStore) Releases(ctx context.Context, id int64) ([]document.Release, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.task_id,r.revision_no,r.task_id=d.last_index_task_id,
+ (SELECT COUNT(*) FROM nexus_agent_parent_split s WHERE s.document_id=d.id AND s.task_id=r.task_id),
+ (SELECT COUNT(*) FROM nexus_agent_parent_split s WHERE s.document_id=d.id AND s.task_id=r.task_id AND s.reused=1),
  r.added,r.removed,r.reused,r.embedded,DATE_FORMAT(r.created_at,'%Y-%m-%d %H:%i:%s')
  FROM nexus_agent_index_release r JOIN nexus_agent_document d ON d.id=r.document_id
  WHERE d.id=? AND d.status=1 ORDER BY r.task_id DESC`, id)
@@ -118,7 +121,7 @@ func (s *DocumentStore) Releases(ctx context.Context, id int64) ([]document.Rele
 	out := []document.Release{}
 	for rows.Next() {
 		var r document.Release
-		if err = rows.Scan(&r.TaskID, &r.Revision, &r.Active, &r.Added, &r.Removed, &r.Reused, &r.Embedded, &r.Created); err != nil {
+		if err = rows.Scan(&r.TaskID, &r.Revision, &r.Active, &r.ParentCount, &r.ParentsReused, &r.Added, &r.Removed, &r.Reused, &r.Embedded, &r.Created); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -225,4 +228,48 @@ func (s *DocumentStore) UpdateMetadata(ctx context.Context, id, kb, revision int
 		return err
 	}
 	return tx.Commit()
+}
+
+// ParentSplits reads the active task in one pass. Unversioned parents or
+// incomplete child lists are cache misses. No second copy of chunk text is stored.
+func (s *DocumentStore) ParentSplits(ctx context.Context, id, task int64) (indexing.SplitCache, error) {
+	if task == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT s.split_key,s.parent_id,p.child_count,
+ JSON_EXTRACT(s.seed_positions, CONCAT('$[',c.chunk_no-p.start_chunk_no,']')),c.chunk_text
+ FROM nexus_agent_parent_split s
+ JOIN nexus_agent_document_parent_block p ON p.id=s.parent_id AND p.document_id=s.document_id AND p.task_id=s.task_id
+ JOIN nexus_agent_document_chunk c ON c.parent_block_id=p.id AND c.task_id=p.task_id AND c.document_id=p.document_id
+ WHERE s.document_id=? AND s.task_id=? AND s.split_key<>'' AND p.status=1 AND c.status=1
+ ORDER BY s.parent_id,c.chunk_no`, id, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(indexing.SplitCache)
+	var last int64
+	var group []indexing.Piece
+	for rows.Next() {
+		var key string
+		var parent int64
+		var count int
+		var seed sql.NullInt64
+		var text string
+		if err = rows.Scan(&key, &parent, &count, &seed, &text); err != nil {
+			return nil, err
+		}
+		if parent != last {
+			last = parent
+			group = nil
+		}
+		if !seed.Valid || len(out[key]) > 0 {
+			continue
+		}
+		group = append(group, indexing.Piece{Seed: int(seed.Int64), Text: text})
+		if len(group) == count {
+			out[key] = group
+		}
+	}
+	return out, rows.Err()
 }

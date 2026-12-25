@@ -231,7 +231,16 @@ func (s *DocumentStore) Publish(ctx context.Context, p document.Publication) err
 		}
 	}
 	for _, parent := range parents {
-		_, err := tx.ExecContext(ctx, `
+		positions, err := json.Marshal(parent.SeedPositions)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO nexus_agent_parent_split
+ (document_id,task_id,parent_id,split_key,seed_positions,reused) VALUES(?,?,?,?,?,?)`,
+			documentID, taskID, parent.ID, parent.SplitKey, string(positions), parent.Reused); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
 			INSERT INTO nexus_agent_document_parent_block (
 				id, document_id, task_id, plan_id, parent_no, source_type, section_path, canonical_path,
 				parent_text, char_count, token_count, child_count, start_chunk_no, end_chunk_no,

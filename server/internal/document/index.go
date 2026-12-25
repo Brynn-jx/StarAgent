@@ -107,6 +107,9 @@ type IndexBuildProgressResult struct {
 
 // ParentBlockRecord 是准备写入或读出的父块。
 type ParentBlockRecord struct {
+	SplitKey       string
+	SeedPositions  []int
+	Reused         bool
 	ID             int64
 	ParentNo       int
 	SourceType     int
@@ -460,9 +463,19 @@ func (s *Service) HandleIndexBuild(ctx context.Context, message kafka.IndexBuild
 		return s.markIndexFailed(ctx, doc.ID, task.ID, planID, stage, start, err)
 	}
 	parents, children := splitPipelineSteps(steps)
-	built, err := indexing.Build(ctx, toIndexBlocks(blocks), parents, children, indexing.DefaultOptions(), s.Splitter)
+	previous, err := s.Records.ParentSplits(ctx, doc.ID, doc.LastIndexTaskID)
 	if err != nil {
 		return s.markIndexFailed(ctx, doc.ID, task.ID, planID, stage, start, err)
+	}
+	built, err := indexing.BuildIncremental(ctx, toIndexBlocks(blocks), parents, children, indexing.DefaultOptions(), s.Splitter, previous)
+	if err != nil {
+		return s.markIndexFailed(ctx, doc.ID, task.ID, planID, stage, start, err)
+	}
+	reused := 0
+	for _, parent := range built {
+		if parent.Reused {
+			reused++
+		}
 	}
 	if err := s.Records.AppendTaskLog(ctx, TaskLog{
 		TaskID:       task.ID,
@@ -471,8 +484,8 @@ func (s *Service) HandleIndexBuild(ctx context.Context, message kafka.IndexBuild
 		EventType:    LogEventComplete,
 		LogLevel:     LogLevelInfo,
 		OperatorType: OperatorTypeSystem,
-		Content:      fmt.Sprintf("切块执行完成，父块 %d 个，子块 %d 个。", len(built), countChildren(built)),
-		DetailJSON:   fmt.Sprintf(`{"parentCount":%d,"childCount":%d,"blockCount":%d}`, len(built), countChildren(built), len(blocks)),
+		Content:      fmt.Sprintf("切块执行完成，%d 个父块中复用 %d 个的切分结果，子块共 %d 个。", len(built), reused, countChildren(built)),
+		DetailJSON:   fmt.Sprintf(`{"parentCount":%d,"parentsReused":%d,"childCount":%d,"blockCount":%d}`, len(built), reused, countChildren(built), len(blocks)),
 	}); err != nil {
 		return s.markIndexFailed(ctx, doc.ID, task.ID, planID, stage, start, err)
 	}
@@ -716,6 +729,7 @@ func (s *Service) buildIndexRecords(parents []indexing.ParentChunk) ([]ParentBlo
 		}
 		startChunkNo := chunkNo
 		childCount := 0
+		positions := make([]int, 0, len(parent.Children))
 		for _, child := range parent.Children {
 			childText := strings.TrimSpace(child.Text)
 			if childText == "" {
@@ -739,11 +753,13 @@ func (s *Service) buildIndexRecords(parents []indexing.ParentChunk) ([]ParentBlo
 			})
 			chunkNo++
 			childCount++
+			positions = append(positions, child.Seed)
 		}
 		if childCount == 0 {
 			continue
 		}
 		parentRows = append(parentRows, ParentBlockRecord{
+			SplitKey: parent.SplitKey, Reused: parent.Reused, SeedPositions: positions,
 			ID:             parentID,
 			ParentNo:       i + 1,
 			SectionPath:    parent.SectionPath,

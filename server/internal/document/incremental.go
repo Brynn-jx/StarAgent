@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"staragent/server/internal/indexing"
 )
 
 var ErrRevisionConflict = &UploadError{Code: 20007, Message: "文档版本已变化或正在处理，请刷新后重试。"}
@@ -19,6 +21,7 @@ type UploadState struct {
 }
 
 type RevisionStore interface {
+	ParentSplits(context.Context, int64, int64) (indexing.SplitCache, error)
 	UploadState(context.Context, int64, int64) (UploadState, error)
 	UpdateMetadata(context.Context, int64, int64, int64, string) error
 	FailQueuedParse(context.Context, int64, int64) error
@@ -32,14 +35,16 @@ type RevisionStore interface {
 }
 
 type Release struct {
-	TaskID   string `json:"taskId"`
-	Revision int64  `json:"revision"`
-	Active   bool   `json:"active"`
-	Added    int    `json:"added"`
-	Removed  int    `json:"removed"`
-	Reused   int    `json:"reused"`
-	Embedded int    `json:"embedded"`
-	Created  string `json:"created"`
+	ParentCount   int    `json:"parentCount"`
+	ParentsReused int    `json:"parentsReused"`
+	TaskID        string `json:"taskId"`
+	Revision      int64  `json:"revision"`
+	Active        bool   `json:"active"`
+	Added         int    `json:"added"`
+	Removed       int    `json:"removed"`
+	Reused        int    `json:"reused"`
+	Embedded      int    `json:"embedded"`
+	Created       string `json:"created"`
 }
 type Asset struct {
 	ID     string

@@ -144,7 +144,7 @@ func (s *DocumentStore) cleanDocument(ctx context.Context, id int64, targets []d
 		return err
 	}
 	for _, task := range retired {
-		for _, table := range []string{"nexus_agent_document_chunk", "nexus_agent_document_parent_block", "nexus_agent_index_release"} {
+		for _, table := range []string{"nexus_agent_parent_split", "nexus_agent_document_chunk", "nexus_agent_document_parent_block", "nexus_agent_index_release"} {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE document_id=? AND task_id=?", id, task); err != nil {
 				return err
 			}

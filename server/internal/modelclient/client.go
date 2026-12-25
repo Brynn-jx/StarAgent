@@ -17,32 +17,44 @@ import (
 
 // Config 是 OpenAI 兼容聊天接口的配置。
 type Config struct {
-	BaseURL   string `yaml:"base_url"`
-	APIKey    string `yaml:"api_key"`
-	ChatModel string `yaml:"chat_model"`
+	BaseURL      string `yaml:"base_url"`
+	APIKey       string `yaml:"api_key"`
+	ChatModel    string `yaml:"chat_model"`
+	SplitVersion string `yaml:"split_version"`
 }
 
 // Client 调用兼容 /v1/chat/completions 的模型服务。
 type Client struct {
-	baseURL   string
-	apiKey    string
-	chatModel string
-	http      *http.Client
+	baseURL      string
+	apiKey       string
+	chatModel    string
+	splitVersion string
+	http         *http.Client
 }
 
 // New 检查配置。地址、密钥或模型名为空时，返回不可用客户端。
 func New(cfg Config) *Client {
 	return &Client{
-		baseURL:   strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		apiKey:    strings.TrimSpace(cfg.APIKey),
-		chatModel: strings.TrimSpace(cfg.ChatModel),
-		http:      &http.Client{Timeout: 2 * time.Minute},
+		baseURL:      strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		apiKey:       strings.TrimSpace(cfg.APIKey),
+		chatModel:    strings.TrimSpace(cfg.ChatModel),
+		splitVersion: cfg.SplitVersion,
+		http:         &http.Client{Timeout: 2 * time.Minute},
 	}
 }
 
 // Available 表示推荐和切块都可以使用大模型。
 func (c *Client) Available() bool {
 	return c != nil && c.baseURL != "" && c.apiKey != "" && c.chatModel != ""
+}
+
+// SplitNamespace excludes credentials. Bump split_version when a model alias changes.
+func (c *Client) SplitNamespace() string {
+	if !c.Available() {
+		return ""
+	}
+	payload, _ := json.Marshal([]any{c.chatURL(), c.chatPayload(""), c.splitVersion})
+	return string(payload)
 }
 
 // Split 按父块或子块提示词调用模型，并解析返回的 JSON 数组。

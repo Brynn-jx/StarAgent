@@ -197,7 +197,8 @@
       <div v-for="release in documentDetail.releases" :key="release.taskId" class="flex flex-wrap items-center gap-3 border-t py-2">
         <strong>版本 {{ release.revision || '原始版' }}</strong>
         <time class="text-muted-foreground">{{ release.created }}</time>
-        <span>新增 {{ release.added }} · 移除 {{ release.removed }} · 复用 {{ release.reused }} · 新算向量 {{ release.embedded }}</span>
+        <span v-if="release.parentCount">父块切分复用 {{ release.parentsReused }} / {{ release.parentCount }}</span>
+        <span>子块新增 {{ release.added }} · 移除 {{ release.removed }} · 复用 {{ release.reused }} · 新算向量 {{ release.embedded }}</span>
         <strong v-if="release.active" class="ml-auto">线上使用中</strong>
         <Button v-else size="sm" class="ml-auto" variant="outline" :disabled="!canReparse || revisionBusy" @click="activateRelease(release)">切换到此索引</Button>
       </div>

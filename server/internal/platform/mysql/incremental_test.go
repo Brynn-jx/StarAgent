@@ -91,7 +91,7 @@ func TestReleaseLifecycle(t *testing.T) {
 			t.Fatal(state)
 		}
 		check(store.ReplaceParseBlocks(ctx, doc, parse, []document.ParseBlock{
-			{BlockNo: 1, SectionPath: "intro", BlockType: "TEXT", Text: "constant"},
+			{BlockNo: 1, SectionPath: "intro", BlockType: "TEXT", Text: "constant", PageRange: strconv.FormatInt(rev+1, 10)},
 			{BlockNo: 2, SectionPath: "rules", BlockType: "TEXT", Text: changed},
 		}))
 		check(store.MarkDocumentParsed(ctx, doc, parse, "file", 12, 12))
@@ -146,11 +146,33 @@ func TestReleaseLifecycle(t *testing.T) {
 	verify(first, "legacy")
 	second := build()
 	verify(second, "updated")
+	// T1 and T2 each have two rows but share the unchanged vector.
+	var references, unique, currentSources int
+	check(db.QueryRow(`SELECT COUNT(*),COUNT(DISTINCT vector_id) FROM nexus_agent_document_chunk WHERE document_id=? AND task_id IN (?,?)`, doc, first, second).Scan(&references, &unique))
+	if references != 4 || unique != 3 {
+		t.Fatalf("references=%d unique=%d", references, unique)
+	}
+	check(db.QueryRow(`SELECT COUNT(*) FROM nexus_agent_document_chunk c JOIN nexus_agent_document_block b ON b.document_id=c.document_id
+ AND b.task_id=? AND b.block_no=1 WHERE c.task_id=? AND c.chunk_text='constant' AND c.page_range='2'
+ AND c.source_block_ids LIKE CONCAT('%', b.id, '%')`, parse, second).Scan(&currentSources))
+	if currentSources != 1 {
+		t.Fatal("reused chunk did not bind to current parse task")
+	}
+	for _, target := range svc.Engine.Targets {
+		if target.Name() == "pgvector:v1" {
+			keys, e := target.Find(ctx, kb, "", []float32{1, 2}, svc.Engine.Namespace(), 10)
+			check(e)
+			if len(keys) != 3 {
+				t.Fatalf("pgvector stored %d assets, want 3", len(keys))
+			}
+		}
+	}
+
 	check(store.CleanIndexes(ctx, svc.Engine.Targets))
 	verify(second, "updated")
 	info, err := svc.QueryDocumentDetail(ctx, doc)
 	check(err)
-	if len(info.Releases) != 2 || info.Releases[0].Embedded != 1 || info.Releases[0].Reused != 1 || info.Releases[0].Removed != 1 {
+	if len(info.Releases) != 2 || info.Releases[0].ParentCount != 2 || info.Releases[0].ParentsReused != 1 || info.Releases[0].Embedded != 1 || info.Releases[0].Reused != 1 || info.Releases[0].Removed != 1 {
 		t.Fatalf("diff %+v", info.Releases)
 	}
 	check(store.Activate(ctx, doc, first, second, svc.Engine.Namespace()))
@@ -170,7 +192,7 @@ func TestReleaseLifecycle(t *testing.T) {
 	verify(first, "legacy")
 	info, err = svc.QueryDocumentDetail(ctx, doc)
 	check(err)
-	if len(info.Releases) != 6 || info.Releases[0].Embedded != 0 {
+	if len(info.Releases) != 6 || info.Releases[0].ParentsReused != 2 || info.Releases[0].Embedded != 0 {
 		t.Fatal(info.Releases)
 	}
 	check(store.DeleteDocument(ctx, doc))
@@ -184,6 +206,10 @@ func TestReleaseLifecycle(t *testing.T) {
 	check(db.QueryRow("SELECT count(*) FROM nexus_agent_chunk_asset WHERE document_id=?", doc).Scan(&n))
 	if n != 0 {
 		t.Fatal("deleted assets not cleaned")
+	}
+	check(db.QueryRow("SELECT count(*) FROM nexus_agent_parent_split WHERE document_id=?", doc).Scan(&n))
+	if n != 0 {
+		t.Fatal("deleted split metadata not cleaned")
 	}
 	for _, target := range svc.Engine.Targets {
 		keys, e := target.Find(ctx, kb, "legacy", []float32{1, 2}, svc.Engine.Namespace(), 10)

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func buildParents(ctx context.Context, blocks []Block, steps []Step, opt Options, llm Splitter) ([]Chunk, error) {
+func buildParents(ctx context.Context, blocks []Block, steps []Step, opt Options, llm Splitter, byID map[int64]Block) ([]Chunk, error) {
 	var seeds []Chunk
 	remaining := steps
 	if containsStrategy(steps, StrategyStructure) {
@@ -18,6 +18,9 @@ func buildParents(ctx context.Context, blocks []Block, steps []Step, opt Options
 			remaining = remaining[1:]
 		}
 	}
+	for i := range seeds {
+		seeds[i].Seed = i
+	}
 	parents := uniqueChunks(seeds)
 	if len(remaining) > 0 {
 		next, err := executePipeline(ctx, seeds, remaining, PipelineParent, opt, llm)
@@ -26,14 +29,22 @@ func buildParents(ctx context.Context, blocks []Block, steps []Step, opt Options
 		}
 		parents = uniqueChunks(next)
 		for i := range parents {
-			parents[i].SourceBlockIDs = idsCoveredByText(parents[i].Text, blocks)
+			// Refine provenance only within the original seed. Other sections may repeat the same sentence.
+			source := make([]Block, 0, len(parents[i].SourceBlockIDs))
+			for _, id := range parents[i].SourceBlockIDs {
+				if b, ok := byID[id]; ok {
+					source = append(source, b)
+				}
+			}
+			if ids := idsCoveredByText(parents[i].Text, source); len(ids) > 0 {
+				parents[i].SourceBlockIDs = ids
+			}
 		}
 	}
 	return parents, nil
 }
 
-func buildChildren(ctx context.Context, parent Chunk, blocks []Block, steps []Step, opt Options, llm Splitter) ([]Chunk, error) {
-	seeds := childSeeds(parent, blocks)
+func buildChildren(ctx context.Context, parent Chunk, seeds []Chunk, steps []Step, opt Options, llm Splitter) ([]Chunk, error) {
 	remaining := stripStrategy(steps, StrategyStructure)
 	var children []Chunk
 	var err error
@@ -48,15 +59,12 @@ func buildChildren(ctx context.Context, parent Chunk, blocks []Block, steps []St
 	kept := make([]Chunk, 0, len(children))
 	for _, child := range uniqueChunks(children) {
 		if belongsToParent(parent.Text, child.Text) {
-			child.SourceBlockIDs = idsCoveredByText(child.Text, blocks)
-			if len(child.SourceBlockIDs) == 0 {
-				child.SourceBlockIDs = parent.SourceBlockIDs
-			}
 			kept = append(kept, child)
 		}
 	}
 	if len(kept) == 0 {
-		return []Chunk{cloneChunk(parent, parent.Text)}, nil
+		parent.Seed = -1
+		return []Chunk{parent}, nil
 	}
 	return kept, nil
 }

@@ -95,11 +95,7 @@ func parentFromBlocks(blocks []Block, text string) Chunk {
 	}
 }
 
-func childSeeds(parent Chunk, blocks []Block) []Chunk {
-	blockByID := make(map[int64]Block, len(blocks))
-	for _, block := range blocks {
-		blockByID[block.ID] = block
-	}
+func childSeeds(parent Chunk, blockByID map[int64]Block) []Chunk {
 	contained := make([]Chunk, 0, len(parent.SourceBlockIDs))
 	covered := 0
 	for _, id := range parent.SourceBlockIDs {
